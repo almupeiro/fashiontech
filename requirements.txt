@@ -1,0 +1,22 @@
+﻿# Ingesta
+dlt[duckdb]
+feedparser
+
+# Almacén y transformación
+duckdb
+dbt-duckdb
+
+# LLM y agente
+anthropic
+langgraph
+langchain-anthropic
+pydantic
+
+# Interfaz y utilidades
+streamlit
+pandas
+python-dotenv
+
+# Desarrollo (opcional)
+ipykernel
+pytest

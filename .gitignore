@@ -1,0 +1,15 @@
+# Secretos
+.env
+
+# Entorno Python
+.venv/
+__pycache__/
+*.pyc
+
+# Herramientas y datos locales
+.claude/
+*.duckdb
+*.duckdb.wal
+target/
+dbt_packages/
+logs/

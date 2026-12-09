@@ -1,15 +1,15 @@
-﻿# Ingesta
+# Ingesta
 dlt[duckdb]
 feedparser
+requests
 
 # Almacén y transformación
 duckdb
 dbt-duckdb
 
 # LLM y agente
-anthropic
+openai
 langgraph
-langchain-anthropic
 pydantic
 
 # Interfaz y utilidades

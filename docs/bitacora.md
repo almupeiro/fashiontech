@@ -20,6 +20,29 @@ Formato de cada paso:
 | Python 3.13 en vez de 3.11 | El `.venv` ya estaba creado con 3.13 y todas las librerías del stack lo soportan. No compensa recrearlo. |
 | `venv` + `pip` en vez de `uv` | `uv` no está instalado y `venv` ya funciona. `uv` es más rápido, pero no aporta nada importante a un proyecto de este tamaño. |
 | FashionNetwork fuera de las fuentes | Su RSS devuelve **403** (prohibido) a los clientes automáticos. Si un medio bloquea los bots, respetamos esa decisión en vez de saltarla haciéndonos pasar por un navegador. |
+| DeepSeek en vez de Claude como LLM | Ya había saldo, es muy barato y tiene lo que necesitamos: salida JSON y *tool calling*. Ver la sección siguiente. |
+| Modelos de Hugging Face solo como baseline opcional | Un clasificador pequeño solo resuelve `news_type`. Las marcas, las prendas, la región y el resumen necesitan un modelo generativo. Sí sirve para comparar en la evaluación: "el clasificador acierta X %, el LLM Y %". |
+
+### Elección del LLM: DeepSeek
+
+Según la documentación de DeepSeek (consultada el 7 dic 2026):
+
+| Modelo | Uso en el proyecto | Precio por 1M de tokens (hora pico) |
+| --- | --- | --- |
+| `deepseek-flash` | Etiquetar artículos (tarea repetitiva) | entrada 0,30 $ (0,006 $ si está en caché), salida 1,20 $ |
+| `deepseek-v4-pro` | Agente y boletín (razonar y redactar) | entrada 1,32 $, salida 3,96 $ |
+
+Fuera de la hora pico, el precio es la mitad. La hora pico es de lunes a viernes, de 01:00 a 04:00 y de 06:00 a 10:00 UTC.
+
+- **API compatible con OpenAI.** DeepSeek acepta las mismas peticiones que la API de OpenAI, así que se usa con la librería `openai` de Python cambiando solo `base_url`. Muchos proveedores, incluidos los modelos locales, exponen esta misma interfaz.
+- **Independiente del proveedor.** La clave, la URL y los nombres de los modelos van en `.env` (`LLM_API_KEY`, `LLM_BASE_URL`, `LLM_MODEL_TAGGING`, `LLM_MODEL_BRIEF`). Cambiar a Claude u OpenAI es cambiar la configuración, no el código.
+- **Modelo pequeño para lo repetitivo, grande para redactar.** Es el argumento de coste: no se paga el modelo caro por una tarea que el barato hace bien.
+- **Detalles para el hito 2:**
+  - El modo de "pensamiento" está activado por defecto. Para etiquetar lo desactivaremos, porque son tokens extra que no aportan nada.
+  - En modo JSON, el prompt tiene que incluir la palabra "json" y un ejemplo del formato.
+  - Si el JSON no es válido, la API puede devolver contenido en blanco, así que hay que tratar ese caso.
+- **Privacidad.** DeepSeek procesa los datos en China. Aquí no importa, porque son noticias públicas sin datos personales. En una empresa europea habría que revisar el RGPD antes de enviarle datos internos.
+- **Dependencias.** `anthropic` y `langchain-anthropic` salen de `requirements.txt` y entra `openai`. La librería de LangChain para el agente se elegirá en el hito 4.
 
 Primera prueba manual de los feeds candidatos (7 dic 2026):
 
@@ -65,4 +88,51 @@ Después, abre `.env` y pega tu API key después de `ANTHROPIC_API_KEY=`, sin co
 **Conceptos:**
 
 - **Entorno virtual (`.venv`):** una instalación de Python aislada para este proyecto. Las versiones de las librerías no chocan con las de otros proyectos. Se activa con `.venv\Scripts\Activate.ps1`.
+- **Para qué sirve la API key del LLM:** permite que el código llame al modelo por programa. En el hito 1 no se usa. Hace falta en tres sitios:
+  - `tagging/` (hito 2): `deepseek-flash` etiqueta cada artículo y devuelve JSON.
+  - `agent/` (hito 4): `deepseek-v4-pro` decide qué herramienta usar y responde.
+  - Boletín (hito 5): `deepseek-v4-pro` redacta el resumen semanal.
+
+  Las APIs de los LLM se pagan por tokens y aparte de cualquier suscripción de chat. Conviene poner un límite de gasto en la consola del proveedor.
 - **Secretos fuera del código:** si una API key llega a GitHub, aunque se borre después queda en el historial y hay que darla por comprometida. Los bots buscan claves en los repos públicos en cuestión de minutos.
+
+### Paso 2: script que comprueba los feeds RSS
+
+**Qué:**
+
+- `ingest/sources.py`: la lista de feeds (`FEEDS`), el User-Agent y el *timeout*. Es el único sitio donde se definen las fuentes.
+- `ingest/check_feeds.py`: descarga cada feed y muestra una tabla con el estado HTTP, el número de artículos, cuántos están completos (título, enlace y fecha), cuántos traen resumen y la fecha del más reciente.
+
+Resultado (7 dic 2026): **4 de 4 feeds activos son usables**.
+
+| Feed | HTTP | Artículos | Nota |
+| --- | --- | --- | --- |
+| FashionUnited | 200 | 100 | |
+| WWD | 200 | 10 | |
+| Hypebeast | 200 | 20 | trae el texto completo: no lo guardaremos |
+| Highsnobiety | 200 | 7 | redirigía de `/feed/` a `/feeds/rss`; ya usamos la URL final. Trae el texto completo |
+| FashionNetwork | 403 | 0 | desactivado (`enabled: False`) |
+
+**Por qué:**
+
+- **Fuentes en un módulo aparte.** `check_feeds.py` y el pipeline de dlt del hito 2 importarán la misma lista. Si cambia una URL, se cambia en un solo sitio. FashionNetwork sigue en la lista con `enabled: False` y un comentario, para que la decisión quede documentada en el código.
+- **Descargar con `requests` y no con `feedparser`.** `feedparser` puede descargar el feed él solo, pero entonces no se le puede poner *timeout*: si un servidor no responde, el script se queda colgado. Separando los dos pasos, `requests` se encarga de la parte HTTP (*timeout*, estado, redirecciones) y `feedparser` solo de leer el XML. Es una separación típica de integraciones: transporte por un lado, formato por otro.
+- **User-Agent honesto:** `fashion-brief/0.1 (personal project; RSS reader)`. Nos identificamos como lo que somos.
+- **"Usable" = al menos un artículo con título, enlace y fecha.** Son los campos mínimos para el pipeline. Sin fecha no podríamos agrupar por semana en dbt.
+- **Avisar del texto completo.** Hypebeast y Highsnobiety mandan el artículo entero en el campo `content`. Por respeto a los derechos de los medios solo guardaremos el resumen (`summary`), y el boletín enlazará a la fuente original.
+
+**Cómo probarlo** (con el entorno activado, desde la raíz del repo):
+
+```powershell
+.venv\Scripts\Activate.ps1
+python -m ingest.check_feeds          # solo los feeds activos
+python -m ingest.check_feeds --all    # incluye FashionNetwork, debe salir 403
+```
+
+**Conceptos:**
+
+- **`python -m ingest.check_feeds` en vez de `python ingest/check_feeds.py`.** Con `-m`, Python ejecuta el módulo como parte del paquete `ingest`, y así funciona `from ingest.sources import ...`. Por eso hacían falta los `__init__.py` del paso 1.
+- **Códigos HTTP:** 200 = OK; 301 = movido permanentemente (redirección); 403 = prohibido (el servidor te entiende pero no te deja); 404 = no existe; 429 = demasiadas peticiones; 5xx = error del servidor.
+- **Timeout:** el tiempo máximo que esperamos una respuesta. Sin él, un servidor que no contesta bloquea todo el proceso. Es lo primero que se pone en cualquier integración.
+- **`bozo`:** así llama `feedparser` a un XML con defectos. A menudo recupera los artículos igualmente, así que lo mostramos como aviso, no como error.
+- **RSS:** un XML estándar que los medios publican precisamente para que lo lean programas. Por eso no hace falta *scraping* (extraer datos del HTML de la web).

@@ -24,12 +24,12 @@ Five pieces in a line. If a later piece fails, the earlier ones still work on th
 
 | Piece | Tool | Why |
 | --- | --- | --- |
-| Language and environment | Python 3.11 with `uv` or `venv` | Simple and familiar |
+| Language and environment | Python 3.11+ (3.13 in use) with `venv` | Simple and familiar |
 | Ingestion | `dlt` + `feedparser` | Declarative loading with incremental state |
 | Warehouse | DuckDB (a single file) | No server; works with dlt and dbt |
 | Transformation | `dbt-duckdb` | Tested, documented SQL models |
-| LLM | Claude API: Haiku 5.5 (`claude-haiku-5-5`) for tagging, Sonnet 5.5 (`claude-sonnet-5-5`) for the brief | A small model for the repetitive work, a stronger one for writing |
-| Agent | `langgraph` + `langchain-anthropic` | Explicit graph with tool calls |
+| LLM | DeepSeek API through the OpenAI-compatible `openai` client: `deepseek-flash` for tagging, `deepseek-v4-pro` for the agent and the brief | A small model for the repetitive work, a stronger one for writing. Provider, models and key live in `.env`, so switching provider means changing config, not code |
+| Agent | `langgraph` + a LangChain chat model for the same API | Explicit graph with tool calls |
 | Text search | DuckDB full-text search; embeddings only if time allows | Fewer dependencies |
 | Interface | Streamlit | Quick to build |
 
@@ -43,7 +43,7 @@ fashion-brief/
 ├── agent/           # LangGraph graph and tools
 ├── app/             # Streamlit interface
 ├── evals/           # hand-labelled articles
-├── .env.example     # ANTHROPIC_API_KEY=...
+├── .env.example     # LLM_API_KEY=..., LLM_BASE_URL=..., model names
 └── README.md
 ```
 
@@ -57,7 +57,7 @@ Candidate feeds, to be checked with `feedparser` before use. Keep 3 or 4 that re
 - WWD (fashion business): `wwd.com/feed/`
 - Hypebeast (launches and collaborations): `hypebeast.com/feed`
 - Highsnobiety (launches and collaborations): `highsnobiety.com/feed/`
-- FashionNetwork (business, European edition)
+- ~~FashionNetwork (business, European edition)~~: dropped, its feeds return 403 to automated clients.
 
 Only the title, link, date and the summary provided by the feed are stored. Full articles are never copied, and the brief always links back to the original source.
 
@@ -77,7 +77,7 @@ class ArticleTags(BaseModel):
     summary_en: str                # one sentence
 ```
 
-Quality check: 30 articles are labelled by hand in `evals/`, and the model's tags are compared against them (for example, the share of articles where `news_type` matches).
+Quality check: 30 articles are labelled by hand in `evals/`, and the model's tags are compared against them (for example, the share of articles where `news_type` matches). Optional, if time allows: compare `news_type` against a small zero-shot classifier from Hugging Face as a baseline.
 
 ## Milestones
 
@@ -104,4 +104,5 @@ Never cut: API ingestion, structured tagging, an agent with at least one tool, a
 - Schedule the pipeline weekly.
 - Alert when ingestion or tagging fails.
 - Set a spending limit on the LLM API.
+- Check where the LLM provider processes data before sending anything internal or personal (GDPR). Public news is fine; company data may need an EU-hosted provider.
 - Have a person review the brief before it is sent.

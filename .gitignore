@@ -4,6 +4,7 @@
 # Entorno Python
 .venv/
 __pycache__/
+.pytest_cache/
 *.pyc
 
 # Herramientas y datos locales

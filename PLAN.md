@@ -14,8 +14,8 @@ An AI agent that reads fashion news every week, tags each article with an LLM an
 
 Five pieces in a line. If a later piece fails, the earlier ones still work on their own.
 
-1. **Ingestion (dlt):** reads the RSS feeds and stores each article (title, link, date, summary, source) in DuckDB, without duplicates.
-2. **Tagging (LLM):** for each new article, the model returns JSON validated with Pydantic: brands, news type, garments, colours and materials.
+1. **Ingestion (dlt):** reads the RSS feeds and stores each article (title, link, date, summary, source) in the DuckDB table `raw.articles`. It merges on `article_id` (a hash of the normalised link), so running it again never creates duplicates.
+2. **Tagging (LLM):** for each article not tagged yet, the model returns JSON validated with Pydantic: brands, news type, garments, colours, materials, region and a one-line summary.
 3. **Models (dbt):** `stg_articles` cleans the data, `fct_article_tags` has one row per article and tag, and `weekly_brand_summary` counts articles by week, brand and type.
 4. **Agent (LangGraph):** two tools, `query_warehouse` (read-only SQL over the dbt models) and `search_articles` (search over the article texts). It answers questions and drafts the brief.
 5. **Interface and operations:** a Streamlit app to ask questions and read the brief. A `runs` table stores the date, tokens, cost and errors of each run.
@@ -25,68 +25,101 @@ Five pieces in a line. If a later piece fails, the earlier ones still work on th
 | Piece | Tool | Why |
 | --- | --- | --- |
 | Language and environment | Python 3.11+ (3.13 in use) with `venv` | Simple and familiar |
-| Ingestion | `dlt` + `feedparser` | Declarative loading with incremental state |
+| Ingestion | `dlt` + `requests` + `feedparser` | `requests` handles HTTP (timeout, status codes), `feedparser` reads the XML, dlt loads with `merge` on a primary key so loads are idempotent |
 | Warehouse | DuckDB (a single file) | No server; works with dlt and dbt |
 | Transformation | `dbt-duckdb` | Tested, documented SQL models |
 | LLM | DeepSeek API through the OpenAI-compatible `openai` client: `deepseek-flash` for tagging, `deepseek-v4-pro` for the agent and the brief | A small model for the repetitive work, a stronger one for writing. Provider, models and key live in `.env`, so switching provider means changing config, not code |
+| Validation | Pydantic v2 | The schema validates the LLM output and its field descriptions guide the model |
 | Agent | `langgraph` + a LangChain chat model for the same API | Explicit graph with tool calls |
 | Text search | DuckDB full-text search; embeddings only if time allows | Fewer dependencies |
 | Interface | Streamlit | Quick to build |
+| Tests | `pytest` | Checks the schema and helpers without calling the LLM |
 
 ## Repository layout
 
 ```
 fashion-brief/
-├── ingest/          # dlt pipeline (RSS -> DuckDB)
-├── tagging/         # LLM call + Pydantic schema
-├── dbt/             # dbt project (staging, marts)
-├── agent/           # LangGraph graph and tools
-├── app/             # Streamlit interface
-├── evals/           # hand-labelled articles
-├── .env.example     # LLM_API_KEY=..., LLM_BASE_URL=..., model names
+├── ingest/
+│   ├── sources.py       # list of RSS feeds (single place to change them)
+│   ├── rss.py           # download a feed, turn entries into rows
+│   ├── check_feeds.py   # which feeds respond and what they contain
+│   └── pipeline.py      # dlt pipeline: RSS -> raw.articles
+├── tagging/
+│   └── schema.py        # Pydantic schema ArticleTags
+├── dbt/                 # dbt project (staging, marts)
+├── agent/               # LangGraph graph and tools
+├── app/                 # Streamlit interface
+├── evals/               # hand-labelled articles
+├── tests/               # pytest tests
+├── docs/bitacora.md     # step-by-step log of decisions (Spanish)
+├── .dlt/config.toml     # dlt settings (telemetry off), no secrets
+├── .env.example         # LLM_API_KEY, LLM_BASE_URL, model names, DUCKDB_PATH
 └── README.md
 ```
 
-Secrets live in `.env`, which is listed in `.gitignore`. Small, frequent commits.
+Secrets live in `.env`, which is listed in `.gitignore`. The DuckDB file (`data/fashion_brief.duckdb`) is not committed either. Small, frequent commits.
 
 ## Sources
 
-Candidate feeds, to be checked with `feedparser` before use. Keep 3 or 4 that respond and cover business news, launches and streetwear:
+Checked with `python -m ingest.check_feeds` (December 2026):
 
-- FashionUnited (business and European brands)
-- WWD (fashion business): `wwd.com/feed/`
-- Hypebeast (launches and collaborations): `hypebeast.com/feed`
-- Highsnobiety (launches and collaborations): `highsnobiety.com/feed/`
-- ~~FashionNetwork (business, European edition)~~: dropped, its feeds return 403 to automated clients.
+| Source | Feed URL | Focus | Status |
+| --- | --- | --- | --- |
+| FashionUnited | `https://fashionunited.com/rss-news` | Business, European brands | 200, about 100 entries |
+| WWD | `https://wwd.com/feed/` | Fashion business | 200, 10 entries |
+| Hypebeast | `https://hypebeast.com/feed` | Launches, collaborations | 200, about 20 entries |
+| Highsnobiety | `https://www.highsnobiety.com/feeds/rss` | Launches, collaborations | 200, 7 to 14 entries |
+| ~~FashionNetwork~~ | — | Business, European edition | Dropped: 403 to automated clients. We respect that instead of pretending to be a browser |
 
-Only the title, link, date and the summary provided by the feed are stored. Full articles are never copied, and the brief always links back to the original source.
+Only the title, link, date and the summary provided by the feed are stored (plain text, at most 1,000 characters). Full articles are never copied, even when a feed includes them (Hypebeast and Highsnobiety do), and the brief always links back to the original source.
+
+A feed only shows its latest N articles, and copies served by a CDN can be a few hours old. History is built by running the ingestion regularly and merging on `article_id`.
 
 ## Tagging schema
 
-The LLM always returns this JSON, validated with Pydantic. If validation fails, the call is retried once. If it fails again, the error is logged in the `runs` table.
+The LLM always returns this JSON, validated with Pydantic (`tagging/schema.py`). If validation fails, the call is retried once. If it fails again, the error is logged in the `runs` table.
 
 ```python
 class ArticleTags(BaseModel):
-    brands: list[str]
+    brands: list[str] = []         # keeps the brand's own casing, deduplicated
     news_type: Literal["launch", "collaboration", "sale", "runway",
                        "business", "other"]
-    garments: list[str]            # e.g. "knitwear", "sneakers"
-    colours: list[str]
-    materials: list[str]
-    region: str | None             # e.g. "Scandinavia", "US"
-    summary_en: str                # one sentence
+    garments: list[str] = []       # singular lowercase English, e.g. "sneaker"
+    colours: list[str] = []        # lowercase
+    materials: list[str] = []      # lowercase
+    region: str | None = None      # e.g. "Scandinavia", "US"; blanks become None
+    summary_en: str                # one sentence, at most 300 characters
 ```
+
+- Every field has a `description` that is sent to the model as part of the instructions, including what each `news_type` means.
+- Lenient where it is harmless: `null` lists become `[]` and extra keys are ignored, so a retry is not spent on them.
+- Strict where it would break the data: an unknown `news_type`, a missing or too long `summary_en`.
 
 Quality check: 30 articles are labelled by hand in `evals/`, and the model's tags are compared against them (for example, the share of articles where `news_type` matches). Optional, if time allows: compare `news_type` against a small zero-shot classifier from Hugging Face as a baseline.
 
 ## Milestones
 
-- [ ] Repository, environment, `.env.example`, and a script that checks which RSS feeds respond.
+- [x] Repository, environment, `.env.example`, and a script that checks which RSS feeds respond.
 - [ ] dlt pipeline from RSS to DuckDB. Tag the first 50 articles with the Pydantic schema.
+  - [x] dlt pipeline to `raw.articles`, idempotent.
+  - [x] Pydantic schema with tests.
+  - [ ] Tag 50 articles with DeepSeek, with one retry and token logging.
 - [ ] dbt project with `stg_articles`, `fct_article_tags` and `weekly_brand_summary`.
 - [ ] LangGraph agent with the `query_warehouse` tool, answering 3 test questions.
 - [ ] `search_articles` tool, weekly brief generation, and the `runs` table with tokens, cost and errors.
 - [ ] Streamlit app, evaluation on the 30 labelled articles, and a README with an architecture diagram.
+
+## Changes from the original plan
+
+| Original idea | Now | Why |
+| --- | --- | --- |
+| Claude API (Haiku for tagging, Sonnet for the brief) | DeepSeek API (`deepseek-flash`, `deepseek-v4-pro`) via the `openai` client | Existing credit, very low price, JSON output and tool calling. Config in `.env`, so the provider can change without code changes |
+| Python 3.11 with `uv` or `venv` | Python 3.13 with `venv` | The environment was already set up and every library supports it |
+| Five candidate sources | Four: FashionNetwork dropped | It returns 403 to automated clients |
+| `feedparser` downloads the feed | `requests` downloads, `feedparser` parses | `feedparser` has no timeout; a server that hangs would block the pipeline |
+| "Without duplicates" | `merge` on `article_id`, a hash of the link without `utm_*` and `#fragment` | Idempotent loads; the same article with tracking parameters is not counted twice |
+| Schedule the pipeline weekly | Ingest several times a day, tag and write the brief weekly | Feeds only keep their latest 10 to 100 articles |
+| Basic schema | Schema with field descriptions, normalisation and tests | Cleaner data for dbt and fewer wasted retries |
 
 ## If time runs short
 
@@ -101,7 +134,7 @@ Never cut: API ingestion, structured tagging, an agent with at least one tool, a
 
 ## Running it in production (future)
 
-- Schedule the pipeline weekly.
+- Schedule the ingestion several times a day, and the tagging and the brief weekly.
 - Alert when ingestion or tagging fails.
 - Set a spending limit on the LLM API.
 - Check where the LLM provider processes data before sending anything internal or personal (GDPR). Public news is fine; company data may need an EU-hosted provider.

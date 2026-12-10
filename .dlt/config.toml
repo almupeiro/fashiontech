@@ -1,0 +1,5 @@
+# dlt configuration (read from the folder you run the pipeline in: the repo root).
+# No secrets here: those stay in .env.
+
+[runtime]
+dlthub_telemetry = false

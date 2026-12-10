@@ -136,3 +136,87 @@ python -m ingest.check_feeds --all    # incluye FashionNetwork, debe salir 403
 - **Timeout:** el tiempo máximo que esperamos una respuesta. Sin él, un servidor que no contesta bloquea todo el proceso. Es lo primero que se pone en cualquier integración.
 - **`bozo`:** así llama `feedparser` a un XML con defectos. A menudo recupera los artículos igualmente, así que lo mostramos como aviso, no como error.
 - **RSS:** un XML estándar que los medios publican precisamente para que lo lean programas. Por eso no hace falta *scraping* (extraer datos del HTML de la web).
+
+**Lección al día siguiente:** dos días después, Highsnobiety tenía 14 artículos en vez de 7, y WWD seguía con 10. Un feed RSS no es un archivo: solo muestra los N artículos más recientes. Para tener historia hay que ejecutar el pipeline con regularidad y acumular sin duplicar, es decir, hacer una **carga incremental**.
+
+---
+
+## Hito 2: pipeline de dlt y etiquetado de los primeros 50 artículos
+
+Tres pasos:
+
+1. Pipeline de dlt (RSS → DuckDB).
+2. Esquema Pydantic `ArticleTags`.
+3. Etiquetado con DeepSeek.
+
+### Paso 1: pipeline de dlt de RSS a DuckDB
+
+**Qué:**
+
+- `ingest/rss.py`: funciones compartidas para descargar un feed (`download`, `fetch_entries`) y convertir cada entrada en una fila (`entry_to_article`). `check_feeds.py` ahora también usa `download`.
+- `ingest/pipeline.py`: el resource de dlt `articles` y el pipeline que lo carga en DuckDB. Al terminar muestra cuántas filas hay por medio.
+- `.dlt/config.toml`: la configuración de dlt. Desactiva la telemetría.
+- Resultado: la tabla **`raw.articles`** en `data/fashion_brief.duckdb`, con 150 artículos en la primera carga.
+
+Columnas de `raw.articles`:
+
+| Columna | Qué es |
+| --- | --- |
+| `article_id` | Clave primaria: los primeros 16 caracteres del hash SHA-256 del enlace normalizado |
+| `source` | Medio (FashionUnited, WWD...) |
+| `title` | Título |
+| `link` | Enlace normalizado, sin `utm_*` ni `#fragmento` |
+| `published_at` | Fecha de publicación en UTC |
+| `summary` | Resumen en texto plano, de 1.000 caracteres como máximo |
+| `last_seen_at` | Última vez que el artículo apareció en el feed |
+| `_dlt_load_id`, `_dlt_id` | Columnas que añade dlt: a qué carga pertenece cada fila y un id interno |
+
+**Por qué:**
+
+- **Los conceptos de dlt:**
+  - Un **resource** es una función que va entregando filas con `yield`.
+  - Un **pipeline** une el resource con un **destino** (DuckDB) y un **dataset** (el esquema `raw`).
+  - dlt infiere los tipos de las columnas, crea la tabla y lleva un registro de cada carga en sus tablas internas (`raw._dlt_loads`...).
+- **`write_disposition="merge"` + `primary_key="article_id"`.** Con `append` cada ejecución duplicaría los artículos. Con `replace` se perdería la historia que el feed ya no muestra. `merge` inserta los nuevos y actualiza los existentes: el pipeline es **idempotente**, así que ejecutarlo una vez o diez da el mismo resultado.
+- **Por qué no el cursor incremental de dlt.** Solo cargaría lo posterior a la última fecha vista, y un artículo publicado tarde con fecha antigua se perdería. Con el merge por clave no se pierde nada, y con este volumen (unos cientos de filas) el coste de reescribir es nulo.
+- **Clave = hash del enlace normalizado.** El enlace es lo único que todos los feeds traen siempre, y es lo que el boletín citará. Al normalizarlo, el mismo artículo con `?utm_source=...` no cuenta como otro. El hash da un id corto y de longitud fija, más cómodo para unir tablas en dbt.
+- **`last_seen_at` y no `ingested_at`.** Con `merge`, cada ejecución reescribe la fila, así que la columna guarda la última vez que vimos el artículo, no la primera. El nombre dice lo que contiene de verdad. Para saber qué artículos faltan por etiquetar no usaremos fechas, sino un cruce con la tabla de etiquetas.
+- **Limpiar el resumen al cargarlo.** En ELT lo normal es cargar en bruto y transformar en dbt. Aquí hacemos una excepción:
+  - guardar solo un resumen corto, sin el artículo completo, es una **condición de uso** de los medios, no lógica de negocio;
+  - el etiquetado lee esta tabla antes de que exista dbt.
+- **Un feed que falla no tumba la carga.** Cada feed va en su propio `try/except`: se registra un aviso y se sigue con el siguiente.
+- **Telemetría de dlt desactivada.** Por defecto, dlt envía estadísticas anónimas de uso a sus desarrolladores. En un proyecto de empresa conviene decidirlo de forma explícita.
+
+**Cómo probarlo:**
+
+```powershell
+python -m ingest.pipeline     # primera carga: tabla por medio y total
+python -m ingest.pipeline     # segunda carga: el TOTAL debe ser el mismo (idempotencia)
+```
+
+Para explorar los datos a mano, en Python:
+
+```python
+import duckdb
+con = duckdb.connect("data/fashion_brief.duckdb", read_only=True)
+con.sql("select source, title, published_at from raw.articles order by published_at desc limit 10").show()
+con.sql("select * from raw._dlt_loads").show()   # historial de cargas de dlt
+```
+
+**Problemas encontrados:**
+
+- **DuckDB 2.0 quitó `.fetchone()` de las consultas.** El propio error decía qué usar en su lugar: `.fetchall()`. Lección: leer el mensaje de error entero antes de buscar en Google.
+- **FashionUnited tenía 111 filas cuando su feed trae 100.** Sospechamos que eran duplicados, pero los 111 títulos y enlaces son distintos. Su servidor no devuelve siempre exactamente los mismos 100 artículos, y el `merge` acumuló los distintos que vio. Es el comportamiento que queríamos. Lección: ante un número raro, comprobar con una consulta antes de suponer un bug.
+- **El total subió de 157 a 163 entre dos ejecuciones separadas por 20 segundos** (14:00:30 y 14:00:50). Hubo dos causas:
+  - WWD publicó dos artículos programados a las 14:00:00 en punto.
+  - La primera descarga de FashionUnited recibió una **copia antigua en caché**: su artículo más reciente era de las 10:38, igual que por la mañana. En la segunda, el más reciente era de las 13:34. Los feeds se sirven a través de una **CDN** (servidores que guardan copias de la web), y cada copia puede tener una antigüedad distinta.
+
+  En los dos casos, el `merge` solo añadió los artículos nuevos: filas, títulos y enlaces distintos coinciden. Lección: un feed RSS es una ventana que se mueve y que a veces llega con retraso, así que el pipeline tiene que tolerar ambas cosas.
+- **Ruido en los resúmenes de FashionUnited:** empiezan con el pie de foto ("Credits: Unsplash..."). No molesta para etiquetar. Si hace falta, se limpia en dbt (hito 3).
+
+**Conceptos:**
+
+- **ELT frente a ETL:** en ETL se transforma antes de cargar; en ELT se carga en bruto y se transforma dentro del almacén (con dbt). dlt hace la "E" y la "L"; dbt hará la "T".
+- **Idempotencia:** una operación es idempotente si repetirla no cambia el resultado. Es clave en integraciones porque los procesos fallan y se relanzan: relanzar no debe duplicar datos.
+- **Upsert:** "update or insert", lo que hace `merge`. Si la clave existe, actualiza la fila; si no, la inserta.
+- **Hash:** una función que convierte un texto en una cadena de longitud fija. El mismo texto da siempre el mismo hash, así que sirve como identificador estable.

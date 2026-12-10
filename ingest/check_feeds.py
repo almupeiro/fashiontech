@@ -10,7 +10,8 @@ import time
 import feedparser
 import requests
 
-from ingest.sources import FEEDS, REQUEST_TIMEOUT_S, USER_AGENT, enabled_feeds
+from ingest.rss import download
+from ingest.sources import FEEDS, enabled_feeds
 
 
 def check_feed(feed):
@@ -19,9 +20,7 @@ def check_feed(feed):
 
     # 1. HTTP: download the raw XML ourselves, with a timeout and an honest User-Agent.
     try:
-        resp = requests.get(
-            feed["url"], headers={"User-Agent": USER_AGENT}, timeout=REQUEST_TIMEOUT_S
-        )
+        resp = download(feed["url"])
     except requests.RequestException as exc:
         return {**result, "status": None, "usable": False, "error": type(exc).__name__}
 

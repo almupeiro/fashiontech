@@ -220,3 +220,41 @@ con.sql("select * from raw._dlt_loads").show()   # historial de cargas de dlt
 - **Idempotencia:** una operación es idempotente si repetirla no cambia el resultado. Es clave en integraciones porque los procesos fallan y se relanzan: relanzar no debe duplicar datos.
 - **Upsert:** "update or insert", lo que hace `merge`. Si la clave existe, actualiza la fila; si no, la inserta.
 - **Hash:** una función que convierte un texto en una cadena de longitud fija. El mismo texto da siempre el mismo hash, así que sirve como identificador estable.
+
+### Paso 2: esquema Pydantic `ArticleTags`
+
+**Qué:**
+
+- `tagging/schema.py`: el modelo `ArticleTags`, que define y valida el JSON que debe devolver el LLM.
+- `tests/test_schema.py`: 14 tests que comprueban el esquema con JSON escrito a mano, sin llamar al LLM.
+- `pytest.ini`: hace que los tests se ejecuten desde la raíz y puedan importar `tagging`.
+
+**Por qué, campo a campo:**
+
+| Campo | Decisión | Motivo |
+| --- | --- | --- |
+| `brands` | Se quitan espacios y repetidas (sin distinguir mayúsculas), pero **se mantiene cómo lo escribe el modelo** | "adidas", "COS" o "Samsøe Samsøe" tienen su forma propia. Pasarlas a minúsculas las estropearía en el boletín. Para agrupar en dbt se usará `lower(brand)` |
+| `news_type` | `Literal` con 6 valores y la definición de cada uno en la descripción | Sin definiciones, el modelo duda entre categorías. Regla: si dos marcas colaboran, es `collaboration` aunque se lance un producto |
+| `garments`, `colours`, `materials` | Minúsculas, singular, en inglés y sin repetidas | Así "Black" y "black" cuentan como lo mismo en los `GROUP BY`. El singular se le pide al modelo, porque convertir plurales con código es poco fiable |
+| `region` | Texto libre o `None`. "", "null", "unknown" y "N/A" pasan a `None` | Una lista cerrada daría datos más limpios, pero obliga a decidir ahora todas las regiones. Si salen variantes ("US", "USA"), se cierra |
+| `summary_en` | Obligatorio, de 1 a 300 caracteres | Una frase, sin que el modelo se enrolle |
+
+- **`Field(description=...)` en todos los campos.** Las descripciones se enviarán al modelo como instrucciones del formato. Así el esquema documenta el código y a la vez guía al LLM, con una única fuente de verdad.
+- **Tolerante con lo inofensivo, estricto con lo que rompe datos.**
+  - Una lista que llega como `null` se convierte en `[]`, y las claves de más se ignoran (`extra="ignore"`). Son fallos típicos de los LLM y no merece pagar un reintento por ellos.
+  - Un `news_type` fuera de la lista o un `summary_en` que falta o es demasiado largo dan error, y ese error dispara el reintento del paso 3.
+- **Validadores en dos fases.**
+  - Los `mode="before"` se ejecutan antes de comprobar el tipo y arreglan la entrada (`null` → `[]`).
+  - Los normales se ejecutan después, sobre datos ya válidos, y los limpian.
+
+**Cómo probarlo:**
+
+```powershell
+python -m pytest -v     # 14 tests en verde
+```
+
+**Conceptos:**
+
+- **Salida estructurada:** pedir al LLM un formato fijo (JSON con campos concretos) en vez de texto libre, para que otro programa pueda usar la respuesta. Validarla con Pydantic convierte "el modelo suele hacerlo bien" en "si no lo hace bien, lo sabemos".
+- **`Literal`:** un tipo que solo admite unos valores concretos. Es el equivalente a una lista cerrada de categorías.
+- **Tests unitarios:** comprueban piezas pequeñas con datos controlados. Aquí permiten verificar la validación sin gastar dinero en llamadas al LLM.

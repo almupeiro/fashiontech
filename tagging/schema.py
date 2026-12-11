@@ -6,6 +6,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+QUOTES = "'\"‘’“”"  # the model sometimes wraps names in quotes: 'Girls Don't Cry'
+
 NewsType = Literal["launch", "collaboration", "sale", "runway", "business", "other"]
 
 
@@ -63,8 +65,8 @@ class ArticleTags(BaseModel):
     @field_validator("brands")
     @classmethod
     def clean_brands(cls, values: list[str]) -> list[str]:
-        """Strip spaces and drop case-insensitive duplicates, keeping the brand's own casing."""
-        return _dedupe([v.strip() for v in values], key=str.lower)
+        """Strip spaces and stray quotes, drop case-insensitive duplicates, keep the brand's own casing."""
+        return _dedupe([v.strip().strip(QUOTES).strip() for v in values], key=str.lower)
 
     @field_validator("garments", "colours", "materials")
     @classmethod

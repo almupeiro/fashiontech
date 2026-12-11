@@ -258,3 +258,79 @@ python -m pytest -v     # 14 tests en verde
 - **Salida estructurada:** pedir al LLM un formato fijo (JSON con campos concretos) en vez de texto libre, para que otro programa pueda usar la respuesta. Validarla con Pydantic convierte "el modelo suele hacerlo bien" en "si no lo hace bien, lo sabemos".
 - **`Literal`:** un tipo que solo admite unos valores concretos. Es el equivalente a una lista cerrada de categorías.
 - **Tests unitarios:** comprueban piezas pequeñas con datos controlados. Aquí permiten verificar la validación sin gastar dinero en llamadas al LLM.
+
+### Paso 3: etiquetado con DeepSeek
+
+**Qué:**
+
+- `tagging/llm.py`: lee la configuración de `.env` y falla con un mensaje claro si falta alguna variable. Además crea el cliente `openai` apuntando a DeepSeek y estima el coste de cada llamada.
+- `tagging/tag_articles.py`: elige los artículos sin etiquetar, llama al modelo, valida con `ArticleTags`, reintenta una vez si hace falta y guarda el resultado.
+- Dos tablas nuevas en el esquema `tagging` de DuckDB:
+  - `article_tags`: las etiquetas, los tokens, el coste, el número de intentos y la respuesta en bruto.
+  - `tag_failures`: los artículos que fallaron dos veces, con el error.
+
+**Por qué:**
+
+- **Prompt con una parte fija y otra variable.**
+  - El mensaje de sistema es idéntico para todos los artículos: papel del modelo, reglas, esquema JSON y un ejemplo.
+  - El mensaje de usuario solo lleva medio, título y resumen.
+  - DeepSeek guarda en caché el principio repetido de las peticiones, y la parte en caché cuesta unas 50 veces menos (0,006 $ frente a 0,30 $ por millón).
+- **El esquema JSON se genera desde Pydantic** (`ArticleTags.model_json_schema()`). Las descripciones de `schema.py` llegan al modelo sin copiarlas a mano, así que hay una sola fuente de verdad.
+- **Parámetros:**
+  - modo JSON (`response_format`);
+  - `temperature=0`, para que la salida sea lo más estable posible, cosa que importa para la evaluación;
+  - **pensamiento apagado** (`extra_body={"thinking": {"type": "disabled"}}`). En DeepSeek viene activado por defecto, y etiquetar no necesita razonar.
+- **Dos tipos de reintento:**
+  - **Errores de red, 429 y 5xx:** los reintenta la propia librería `openai`, con espera creciente (`max_retries=3`, `timeout=60`).
+  - **Errores de contenido** (respuesta en blanco, JSON roto o datos que no cumplen el esquema): un reintento en el que **se le enseña al modelo su respuesta y el error de validación** para que lo corrija. Es más eficaz que repetir la misma pregunta.
+  - Si la clave es incorrecta (`AuthenticationError`), se para todo: fallaría con todos los artículos.
+- **Escribir con DuckDB directamente y no con dlt.** dlt convertiría cada lista en una tabla hija, y eso complica el modelo sin aportar nada. DuckDB guarda listas como columnas (`varchar[]`), y la tabla con una fila por etiqueta la hará dbt.
+- **Idempotente.** Solo se etiquetan los artículos que todavía no están en `article_tags` (`not exists`), así que relanzar no vuelve a pagar por los ya hechos.
+- **Guardar la respuesta en bruto** (`raw_response`) para poder auditar qué dijo el modelo exactamente.
+- **Coste estimado con precios de hora pico.** Es una estimación conservadora: fuera de la hora pico, el precio es la mitad.
+
+**Primera prueba con 3 artículos:** los 3 bien a la primera. 2.680 tokens de entrada, 43 % de ellos de caché, y 0,0009 $.
+
+| Artículo | Bien | Mejorable |
+| --- | --- | --- |
+| DC Shoes × Sony Pictures | `collaboration`, las dos marcas | — |
+| VERDY × Dover Street Market | `collaboration`, aunque se lanza una colección (la regla acordada) | Añade "Vick" y "Visty", que son personajes y no marcas. Una marca llegó con comillas: `'Girls Don't Cry'` |
+| Spinnova, parkas | Materiales poco habituales (fibra de algas, conchas de ostra) | Pone "leather" cuando el artículo habla de una *alternativa* al cuero |
+
+- **Caché en la práctica.** La primera llamada no tenía nada en caché. En la segunda, 640 de sus 821 tokens de entrada salieron de caché: el mensaje de sistema.
+- **Las comillas eran un fallo de formato, y se arreglan con código.** El validador de marcas ahora quita las comillas que rodean el nombre, y hay un test con el caso real.
+- **"Vick" y "leather" son fallos de criterio y no se arreglan con código:** es lo que medirá la evaluación del hito 6.
+
+**Ejecución con 50 artículos (11 dic 2026):**
+
+| Métrica | Valor |
+| --- | --- |
+| Etiquetados | 50 de 50 (más los 3 de la prueba) |
+| Fallos | 0. Los 53 válidos al primer intento |
+| Tokens de entrada | 47.276, el **70 % desde caché** |
+| Tokens de salida | 4.568 |
+| Coste estimado | **0,01 $** (unos 0,0002 $ por artículo) |
+
+Reparto de `news_type`: collaboration 21, business 12, other 13, launch 6, sale 1. Hallazgos para los hitos siguientes:
+
+- **Hypebeast trae mucho que no es moda:** 8 de sus 24 artículos son `other` (Apple, Mercedes-Benz, LEGO, resorts, auriculares). Hay que decidir cómo filtrarlo para el boletín, en dbt o con un campo nuevo en el esquema.
+- **La misma noticia aparece en dos medios con etiquetas distintas.** El "revenge dress" de Lady Di subastado en Sotheby's sale como `sale` en FashionUnited y como `other` en Hypebeast. Esto revela dos cosas:
+  - nuestra deduplicación por enlace no detecta la misma noticia en medios distintos;
+  - la definición de `sale` ("discounts, promotions or resale") es ambigua para una subasta.
+- **Algunos resúmenes son muy cortos:** 7 de los 14 de WWD tienen menos de 120 caracteres, y en FashionUnited a veces solo queda el pie de foto. Con poco texto, el modelo tiene poco con lo que trabajar.
+- **Las líneas `HTTP Request` de la salida** no venían de `httpx`, sino de `httpx2`, el cliente HTTP que usa la versión 3 de `openai`. Ahora se silencian los dos.
+
+**Cómo probarlo:**
+
+```powershell
+python -m tagging.tag_articles --dry-run     # ver el prompt exacto, sin llamar a la API
+python -m tagging.tag_articles --limit 3     # prueba pequeña
+python -m tagging.tag_articles               # hasta 50 artículos sin etiquetar
+```
+
+**Conceptos:**
+
+- **Prompt caching:** el proveedor reutiliza el cálculo del principio de un prompt que ya ha visto. Por eso el contenido fijo va primero y lo variable al final.
+- **Temperature:** controla cuánto azar hay al elegir cada palabra. Con 0, el modelo elige casi siempre la más probable.
+- **Backoff exponencial:** esperar cada vez más entre reintentos (1 s, 2 s, 4 s...) para no saturar un servidor que ya va mal.
+- **Fallo de formato frente a fallo de criterio:** el primero se arregla con validación y código; el segundo se mide con una evaluación y se mejora con el prompt o con otro modelo.

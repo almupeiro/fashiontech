@@ -45,7 +45,9 @@ fashion-brief/
 │   ├── check_feeds.py   # which feeds respond and what they contain
 │   └── pipeline.py      # dlt pipeline: RSS -> raw.articles
 ├── tagging/
-│   └── schema.py        # Pydantic schema ArticleTags
+│   ├── schema.py        # Pydantic schema ArticleTags
+│   ├── llm.py           # client from .env, cost estimate
+│   └── tag_articles.py  # tag untagged articles -> tagging.article_tags
 ├── dbt/                 # dbt project (staging, marts)
 ├── agent/               # LangGraph graph and tools
 ├── app/                 # Streamlit interface
@@ -100,10 +102,10 @@ Quality check: 30 articles are labelled by hand in `evals/`, and the model's tag
 ## Milestones
 
 - [x] Repository, environment, `.env.example`, and a script that checks which RSS feeds respond.
-- [ ] dlt pipeline from RSS to DuckDB. Tag the first 50 articles with the Pydantic schema.
+- [x] dlt pipeline from RSS to DuckDB. Tag the first 50 articles with the Pydantic schema.
   - [x] dlt pipeline to `raw.articles`, idempotent.
   - [x] Pydantic schema with tests.
-  - [ ] Tag 50 articles with DeepSeek, with one retry and token logging.
+  - [x] Tag 50 articles with DeepSeek, with one retry and token logging: 50/50 valid, 70% of input tokens from cache, about $0.01.
 - [ ] dbt project with `stg_articles`, `fct_article_tags` and `weekly_brand_summary`.
 - [ ] LangGraph agent with the `query_warehouse` tool, answering 3 test questions.
 - [ ] `search_articles` tool, weekly brief generation, and the `runs` table with tokens, cost and errors.

@@ -56,6 +56,12 @@ def test_brands_keep_casing_but_deduplicate():
     assert tags.brands == ["adidas", "COS"]
 
 
+def test_brands_lose_wrapping_quotes_but_keep_inner_ones():
+    # Real case from the first run: the model returned 'Girls Don\'t Cry' with quotes.
+    tags = ArticleTags.model_validate({**VALID, "brands": ["'Girls Don't Cry'", "“VERDY”"]})
+    assert tags.brands == ["Girls Don't Cry", "VERDY"]
+
+
 @pytest.mark.parametrize("blank", ["", "  ", "null", "Unknown", "N/A", None])
 def test_blank_region_becomes_none(blank):
     assert ArticleTags.model_validate({**VALID, "region": blank}).region is None

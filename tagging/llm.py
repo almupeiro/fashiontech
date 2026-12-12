@@ -13,15 +13,15 @@ PRICES_USD_PER_M = {
 }
 
 
-def load_config():
+def load_config(required=REQUIRED_VARS):
     """Read .env and fail early, with a clear message, if a variable is missing."""
     load_dotenv()
-    missing = [v for v in REQUIRED_VARS if not os.environ.get(v)]
+    missing = [v for v in required if not os.environ.get(v)]
     if missing:
         raise RuntimeError(
             f"Missing in .env: {', '.join(missing)}. Copy .env.example to .env and fill them in."
         )
-    return {v: os.environ[v] for v in REQUIRED_VARS}
+    return {v: os.environ[v] for v in required}
 
 
 def make_client(config):

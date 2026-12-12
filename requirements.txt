@@ -10,6 +10,7 @@ dbt-duckdb
 # LLM y agente
 openai
 langgraph
+langchain-openai
 pydantic
 
 # Interfaz y utilidades

@@ -574,3 +574,75 @@ python -m agent.warehouse "select titel from marts.fct_articles"           # err
 - **Defensa en profundidad:** varias barreras independientes, para que si falla una sigan las demás.
 - **Prompt injection:** texto metido en los datos (por ejemplo, en un artículo) que intenta dar órdenes al modelo. Por eso las herramientas deben ser seguras aunque el modelo obedezca a quien no debe.
 - **Mínimo privilegio:** dar a cada componente solo los permisos que necesita. El agente solo necesita leer las tablas.
+
+### Paso 2: el grafo y el comando `agent.ask`
+
+**Qué:**
+
+| Fichero | Qué hace |
+| --- | --- |
+| `agent/prompt.py` | Construye el prompt de sistema: columnas de los marts (leídas de DuckDB), notas a mano sobre qué significan, reglas y cobertura de los datos |
+| `agent/graph.py` | La herramienta `query_warehouse` para LangChain, el modelo y el grafo |
+| `agent/ask.py` | Comando de terminal: muestra cada SQL y su resultado resumido, la respuesta, los tokens y el coste |
+| `tagging/llm.py` | `load_config()` acepta la lista de variables que hacen falta (el agente necesita `LLM_MODEL_BRIEF`) |
+| `requirements.txt` | Se añade `langchain-openai` (1.8.9); `openai` sigue en la 3.65 |
+
+**El grafo:**
+
+```
+START -> model --(¿pide herramientas?)--sí--> tools -> model -> ...
+                 |
+                 +--no--> END
+```
+
+- **Estado: `MessagesState`,** la lista de mensajes de la conversación. Cada nodo devuelve mensajes nuevos y LangGraph los añade al final.
+- **Nodo `model`:** llama al LLM con el prompt de sistema delante de los mensajes. El LLM devuelve una respuesta o una petición de herramienta (`tool_calls`).
+- **Nodo `tools`, escrito a mano:** ejecuta cada `tool_call` y devuelve un `ToolMessage` con el mismo `tool_call_id`. Así el modelo sabe qué resultado corresponde a qué petición.
+- **Arista condicional `route_after_model`:** si el último mensaje pide herramientas va a `tools`; si no, termina.
+- **`recursion_limit = 21`:** cada vuelta modelo → herramienta son 2 pasos, así que caben unas 10 consultas. Si se pasa, salta `GraphRecursionError` y el comando avisa en vez de seguir gastando.
+
+**Por qué:**
+
+- **`bind_tools()`** envía al modelo, en cada llamada, el esquema JSON de la herramienta. El modelo lo construye a partir de la firma (`sql: str`) y del docstring. **El docstring es documentación para el modelo**, no solo para personas.
+- **La ruta de la base de datos llega a la herramienta por un cierre (`make_tools(db_path)`)**, no como argumento. El modelo solo controla el SQL, no qué fichero se abre.
+- **Columnas leídas de DuckDB al arrancar.** Si un modelo de dbt cambia, el prompt se actualiza solo. Las notas a mano explican lo que el nombre de una columna no dice: que `tag_key` va en minúsculas, que el resumen semanal solo tiene moda, o que la misma noticia puede contarse varias veces.
+- **La parte que cambia (cobertura y última semana) va al final del prompt**, para no romper la caché del principio.
+- **Error mío encontrado al revisar el prompt:** las notas hablaban de una columna `summary` que `fct_articles` no tiene. Un prompt que describe columnas inexistentes hace que el modelo escriba SQL que falla. Es una razón más para generar la parte de columnas automáticamente.
+- **Tokens desde `response_metadata["token_usage"]`,** que es lo que devuelve la API tal cual. DeepSeek da los aciertos de caché en `prompt_cache_hit_tokens`, un campo propio, así que se lee ese y, si no existe, el estándar de OpenAI.
+- **`stream_mode="updates"`:** el grafo emite lo que añade cada nodo en cuanto termina, y así se ve el SQL según ocurre.
+
+**Primera prueba** ("Which brands got the most coverage in the latest week?"):
+
+- Una consulta correcta sobre `weekly_brand_summary`: la suma por marca, filtrada por la última semana y ordenada.
+- Respuesta: Nike 10, Adidas 8, LVMH 4, Louis Vuitton 4... Coincide con nuestra consulta a mano.
+- 2 llamadas al LLM, 2.315 tokens de entrada (50 % de caché, porque la segunda llamada reutiliza el principio de la primera), 216 de salida, **$0.0024**.
+- **Detalle para el paso 3:** hay muchas marcas empatadas a 3 y el `LIMIT 10` corta en mitad del empate. El modelo no lo menciona.
+
+**Problema encontrado:** un `SyntaxWarning` por una `\` dentro del diagrama del docstring, que Python intentaba leer como secuencia de escape. Lo arreglé cambiando el dibujo.
+
+**Cómo probarlo:**
+
+```powershell
+pip install -r requirements.txt      # instala langchain-openai
+python -m agent.ask "Which brands got the most coverage in the latest week?"
+```
+
+**Conceptos:**
+
+- **Bucle del agente (ReAct):** el modelo razona, pide una acción (herramienta), observa el resultado y repite hasta poder contestar.
+- **Tool calling:** el modelo no ejecuta nada. Devuelve un JSON con el nombre de la herramienta y sus argumentos, y es nuestro código quien decide ejecutarlo.
+- **Estado del grafo:** los datos que pasan de un nodo a otro. Aquí, la lista de mensajes.
+- **Arista condicional:** una función que, según el estado, decide a qué nodo se va después.
+
+**Segunda prueba, en español** ("¿Qué marcas han sido más relevantes esta semana pasada?"). Encontró dos cosas:
+
+- **Autocorrección real.** El modelo escribió `COUNT(DISTINCT source)` sobre `weekly_brand_summary`, que no tiene esa columna. DuckDB contestó `Candidate bindings: "sources", "source_count"...` y el modelo rehízo la consulta en el siguiente intento. Es justo para lo que devolvemos los errores como texto.
+- **Una respuesta incorrecta: "Nike, 6 fuentes".** Solo tenemos 4 medios, y Nike salió en 3.
+  - **La causa:** el modelo hizo `SUM(source_count)`. `weekly_brand_summary` tiene una fila por marca y tipo de noticia, así que si Hypebeast publicó un lanzamiento y una noticia de negocio de Nike, cuenta en las dos filas.
+  - **La lección:** un recuento de valores distintos (`COUNT(DISTINCT)`) no se puede sumar entre filas.
+  - **El arreglo:** una nota en el prompt ("nunca sumes `source_count`; para fuentes distintas usa `fct_article_tags` con `COUNT(DISTINCT source)`").
+  - Esto se apunta como pregunta de evaluación: el error sale de la estructura de la tabla y puede volver.
+- **Empates.** Con `LIMIT 10`, en cada ejecución aparecían marcas distintas de las que tienen 3 artículos. Una regla nueva en el prompt pide desempatar por nombre y avisar si el corte cae en mitad de un empate. En la siguiente ejecución, el agente amplió la lista hasta incluir todos los empatados.
+- **Lo comprobé a mano** con `scripts/query.py`, y de paso cometí el error que `tag_key` evita: al agrupar por `tag_value` salían `Adidas` (4) y `adidas` (4) por separado, cuando son 8 artículos de la misma marca.
+
+**Coste:** entre $0.001 y $0.0035 por pregunta, con 2 o 3 llamadas al LLM. La caché llega al 92-94 % cuando se repite la misma pregunta, porque el prompt de sistema es idéntico.

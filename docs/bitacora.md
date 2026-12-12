@@ -507,3 +507,70 @@ python scripts/query.py "select brand, sum(article_count) n from marts.weekly_br
 - **Conciliación:** comprobar que un total sale igual calculado por dos caminos.
 
 **Problema encontrado:** el comando `python -c "...\"...\""` fallaba. PowerShell 5.1 estropea las comillas dobles escapadas que se pasan a un programa externo. La solución es `scripts/query.py`, que recibe la consulta SQL como un solo argumento y la ejecuta en modo solo lectura. Dentro de la consulta solo se usan comillas simples.
+
+## Hito 4: agente con LangGraph
+
+**El objetivo:** hacerle una pregunta en inglés y que el agente escriba SQL sobre las tablas de dbt, lo ejecute, lea el resultado y conteste citando los artículos. Si su SQL falla, lee el error y lo corrige.
+
+**Decisiones del hito (aprobadas antes de escribir código):**
+
+| Decisión | Elección | Por qué |
+| --- | --- | --- |
+| Cómo se monta el agente | Grafo de LangGraph escrito a mano (nodo modelo, nodo herramientas y una arista condicional), no `create_react_agent` | Unas 30 líneas, y así se entiende y se puede explicar el bucle del agente |
+| Conexión con el LLM | `langchain-openai` apuntando a la URL de DeepSeek | Es la misma API compatible con OpenAI que en el etiquetado |
+| Modelo | `deepseek-v4-pro`, sin modo *thinking* para empezar | Escribir SQL es más difícil que etiquetar. Sin *thinking* es más barato y el historial con herramientas es más sencillo |
+| Qué sabe de las tablas | Columnas leídas de DuckDB al arrancar, notas escritas a mano y la última semana con datos | Así las columnas no se desfasan; las notas explican lo que las columnas no dicen; la semana da sentido a "esta semana" |
+| Límite | Unas 10 vueltas como máximo | Un agente en bucle gasta dinero sin fin |
+| Uso | `python -m agent.ask "pregunta"`, que muestra cada SQL, los tokens y el coste | Para comprobar que no se inventa nada |
+
+### Paso 1: la herramienta `query_warehouse` (sin LLM)
+
+**Qué:** `agent/warehouse.py` con:
+
+- `check_sql()`: acepta exactamente una sentencia `SELECT`;
+- `run_query()`: la ejecuta y devuelve el resultado o el error como texto;
+- `python -m agent.warehouse "select ..."`: muestra exactamente lo que verá el agente.
+
+Y `tests/test_warehouse.py`, con 23 tests sobre una base de datos temporal, nunca la real.
+
+**Por qué: tres barreras, porque el SQL lo escribe un modelo**
+
+1. **Conexión de solo lectura** (`read_only=True`). Es la garantía de verdad: aunque el modelo escriba un `DELETE`, DuckDB no lo ejecuta.
+2. **Sin acceso externo** (`enable_external_access=False`). **Hallazgo importante:** con la configuración por defecto, un `SELECT` inocente puede leer ficheros del disco.
+   - Lo comprobé con `read_text('requirements.txt')`, y funcionaba.
+   - Si alguien consiguiera que el modelo ejecutara `select * from read_text('.env')` (por ejemplo, con texto escondido en un artículo, lo que se llama *prompt injection*), la clave de la API acabaría en la respuesta y se enviaría al proveedor del LLM.
+   - Con esta opción, DuckDB lo bloquea, y no se puede volver a activar mientras la base de datos está abierta.
+   - Solo lectura no lo evita, porque leer un fichero no es escribir en la base de datos.
+3. **Solo un `SELECT`, comprobado con el analizador de DuckDB** (`duckdb.extract_statements`), no con expresiones regulares.
+   - Clasifica bien los casos difíciles: `select ';'` es una sola sentencia, y `select 1; drop table x` son dos.
+   - `DESCRIBE` cuenta como `SELECT`, lo que viene bien para que el agente mire una tabla.
+   - Esta barrera no añade seguridad sobre las otras dos, pero da al modelo un error claro.
+
+**Otras decisiones:**
+
+- **Los errores se devuelven como texto, no se lanzan.** El agente los lee y corrige. Por ejemplo, si escribe mal una columna, DuckDB contesta: `Referenced column "titel" not found... Candidate bindings: "title"`. Esa pista basta para que el modelo se corrija.
+- **50 filas como máximo, con aviso.** Se pide una fila de más (`limit(51)`) para saber si hay más resultados. El aviso dice "agrega o añade LIMIT", para que el modelo sepa que no lo ha visto todo y no conteste como si sí.
+- **Celdas de más de 300 caracteres recortadas**, para que un resumen largo no se coma el contexto.
+- **Formato con barras** (`col | col`): ocupa pocos tokens y se lee bien en la terminal.
+- **Una conexión nueva por consulta.** Abrir DuckDB es instantáneo, y así el agente no deja la base de datos bloqueada mientras dbt o la ingesta quieren escribir.
+
+**Problema encontrado:** DuckDB 2.0 tampoco tiene `fetchmany()` en las relaciones (como pasó con `fetchone()` en el hito 2). Se usa `relation.limit(n).fetchall()`.
+
+**Lo que no cubre (limitación conocida):** no hay tiempo máximo por consulta. Un SQL muy caro, como un producto cartesiano enorme, podría tardar mucho. Con nuestro tamaño de datos no importa; en producción habría que cortarlo con `con.interrupt()` desde un temporizador.
+
+**Cómo probarlo:**
+
+```powershell
+python -m pytest -q                         # 39 tests en verde (16 de esquema + 23 de la herramienta)
+python -m agent.warehouse "select brand, news_type, article_count from marts.weekly_brand_summary order by article_count desc limit 5"
+python -m agent.warehouse "delete from marts.fct_articles"                 # Query rejected
+python -m agent.warehouse "select content from read_text('requirements.txt')"   # Permission Error
+python -m agent.warehouse "select titel from marts.fct_articles"           # error con pista: "title"
+```
+
+**Conceptos:**
+
+- **Herramienta (*tool*):** una función que el modelo puede pedir que se ejecute. El modelo no la ejecuta: devuelve "quiero llamar a X con estos argumentos", nuestro código la ejecuta y le devuelve el resultado.
+- **Defensa en profundidad:** varias barreras independientes, para que si falla una sigan las demás.
+- **Prompt injection:** texto metido en los datos (por ejemplo, en un artículo) que intenta dar órdenes al modelo. Por eso las herramientas deben ser seguras aunque el modelo obedezca a quien no debe.
+- **Mínimo privilegio:** dar a cada componente solo los permisos que necesita. El agente solo necesita leer las tablas.

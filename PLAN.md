@@ -85,7 +85,8 @@ The LLM always returns this JSON, validated with Pydantic (`tagging/schema.py`).
 class ArticleTags(BaseModel):
     brands: list[str] = []         # keeps the brand's own casing, deduplicated
     news_type: Literal["launch", "collaboration", "sale", "runway",
-                       "business", "other"]
+                       "business", "other"]   # auctions count as sale
+    is_fashion: bool               # required: filters tech, cars, toys... out of the brief
     garments: list[str] = []       # singular lowercase English, e.g. "sneaker"
     colours: list[str] = []        # lowercase
     materials: list[str] = []      # lowercase
@@ -95,7 +96,8 @@ class ArticleTags(BaseModel):
 
 - Every field has a `description` that is sent to the model as part of the instructions, including what each `news_type` means.
 - Lenient where it is harmless: `null` lists become `[]` and extra keys are ignored, so a retry is not spent on them.
-- Strict where it would break the data: an unknown `news_type`, a missing or too long `summary_en`.
+- Strict where it would break the data: an unknown `news_type`, a missing `is_fashion`, a missing or too long `summary_en`.
+- Versioned: `SCHEMA_VERSION` is stored with every row. When the schema or the prompt changes, the version goes up and only rows from older versions are re-tagged.
 
 Quality check: 30 articles are labelled by hand in `evals/`, and the model's tags are compared against them (for example, the share of articles where `news_type` matches). Optional, if time allows: compare `news_type` against a small zero-shot classifier from Hugging Face as a baseline.
 
@@ -106,6 +108,7 @@ Quality check: 30 articles are labelled by hand in `evals/`, and the model's tag
   - [x] dlt pipeline to `raw.articles`, idempotent.
   - [x] Pydantic schema with tests.
   - [x] Tag 50 articles with DeepSeek, with one retry and token logging: 50/50 valid, 70% of input tokens from cache, about $0.01.
+  - [x] Schema v2: `is_fashion` field and schema versioning, after finding that a third of Hypebeast's articles are not about fashion.
 - [ ] dbt project with `stg_articles`, `fct_article_tags` and `weekly_brand_summary`.
 - [ ] LangGraph agent with the `query_warehouse` tool, answering 3 test questions.
 - [ ] `search_articles` tool, weekly brief generation, and the `runs` table with tokens, cost and errors.
@@ -122,6 +125,7 @@ Quality check: 30 articles are labelled by hand in `evals/`, and the model's tag
 | "Without duplicates" | `merge` on `article_id`, a hash of the link without `utm_*` and `#fragment` | Idempotent loads; the same article with tracking parameters is not counted twice |
 | Schedule the pipeline weekly | Ingest several times a day, tag and write the brief weekly | Feeds only keep their latest 10 to 100 articles |
 | Basic schema | Schema with field descriptions, normalisation and tests | Cleaner data for dbt and fewer wasted retries |
+| No fashion filter | Required `is_fashion` field, versioned schema | A third of Hypebeast's articles are tech, cars or toys. Filtering `news_type = 'other'` would mix two questions and fail both ways |
 
 ## If time runs short
 

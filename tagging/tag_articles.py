@@ -16,7 +16,7 @@ import openai
 from pydantic import ValidationError
 
 from tagging.llm import estimate_cost_usd, load_config, make_client
-from tagging.schema import ArticleTags
+from tagging.schema import SCHEMA_VERSION, ArticleTags
 
 log = logging.getLogger("tagging")
 
@@ -27,6 +27,7 @@ log = logging.getLogger("tagging")
 EXAMPLE_OUTPUT = {
     "brands": ["Candiani", "Woolmark"],
     "news_type": "collaboration",
+    "is_fashion": True,
     "garments": ["jeans"],
     "colours": ["indigo"],
     "materials": ["merino wool", "denim"],
@@ -111,8 +112,12 @@ create table if not exists tagging.article_tags (
     materials varchar[], region varchar, summary_en varchar,
     model varchar, attempts integer,
     prompt_tokens integer, cached_tokens integer, completion_tokens integer, cost_usd double,
-    raw_response varchar, tagged_at timestamptz
+    raw_response varchar, tagged_at timestamptz,
+    is_fashion boolean, schema_version integer
 );
+-- Tables created before v2 lack these columns: add them without losing rows.
+alter table tagging.article_tags add column if not exists is_fashion boolean;
+alter table tagging.article_tags add column if not exists schema_version integer;
 create table if not exists tagging.tag_failures (
     article_id varchar, model varchar, attempts integer, error varchar, raw_response varchar,
     prompt_tokens integer, cached_tokens integer, completion_tokens integer, cost_usd double,
@@ -123,18 +128,32 @@ create table if not exists tagging.tag_failures (
 SELECT_UNTAGGED = """
 select a.article_id, a.source, a.title, a.summary
 from raw.articles a
-where not exists (select 1 from tagging.article_tags t where t.article_id = a.article_id)
+-- untagged = no row tagged with the current schema version (older versions get re-tagged)
+where not exists (
+    select 1 from tagging.article_tags t
+    where t.article_id = a.article_id and t.schema_version = ?
+)
 order by a.published_at desc
 limit ?
 """
 
 
 def save_tags(con, article_id, tags, model, attempts, tokens, cost, raw):
+    # Column names spelled out: columns added with ALTER TABLE go to the end,
+    # so relying on their order would silently put values in the wrong place.
+    row = {
+        "article_id": article_id, "brands": tags.brands, "news_type": tags.news_type,
+        "is_fashion": tags.is_fashion, "garments": tags.garments, "colours": tags.colours,
+        "materials": tags.materials, "region": tags.region, "summary_en": tags.summary_en,
+        "model": model, "attempts": attempts, "prompt_tokens": tokens["prompt_tokens"],
+        "cached_tokens": tokens["cached_tokens"], "completion_tokens": tokens["completion_tokens"],
+        "cost_usd": cost, "raw_response": raw, "tagged_at": datetime.now(timezone.utc),
+        "schema_version": SCHEMA_VERSION,
+    }
     con.execute(
-        "insert or replace into tagging.article_tags values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        [article_id, tags.brands, tags.news_type, tags.garments, tags.colours, tags.materials,
-         tags.region, tags.summary_en, model, attempts, tokens["prompt_tokens"],
-         tokens["cached_tokens"], tokens["completion_tokens"], cost, raw, datetime.now(timezone.utc)],
+        f"insert or replace into tagging.article_tags ({', '.join(row)}) "
+        f"values ({', '.join('?' for _ in row)})",
+        list(row.values()),
     )
 
 
@@ -164,8 +183,10 @@ def main():
     con.execute(DDL)
 
     cols = ["article_id", "source", "title", "summary"]
-    articles = [dict(zip(cols, row)) for row in con.execute(SELECT_UNTAGGED, [args.limit]).fetchall()]
-    log.info("%d untagged articles selected (limit %d), model %s", len(articles), args.limit, model)
+    rows = con.execute(SELECT_UNTAGGED, [SCHEMA_VERSION, args.limit]).fetchall()
+    articles = [dict(zip(cols, row)) for row in rows]
+    log.info("%d articles to tag with schema v%d (limit %d), model %s",
+             len(articles), SCHEMA_VERSION, args.limit, model)
 
     if args.dry_run:
         print("\n=== SYSTEM ===\n" + SYSTEM_PROMPT)

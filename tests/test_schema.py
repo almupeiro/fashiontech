@@ -7,6 +7,7 @@ from tagging.schema import ArticleTags
 VALID = {
     "brands": ["DC Shoes", "Sony Pictures"],
     "news_type": "collaboration",
+    "is_fashion": True,
     "garments": ["sneaker"],
     "colours": ["green"],
     "materials": [],
@@ -25,6 +26,13 @@ def test_unknown_news_type_fails():
     # This is the error that triggers the retry in the tagging step.
     with pytest.raises(ValidationError):
         ArticleTags.model_validate({**VALID, "news_type": "trend"})
+
+
+def test_missing_is_fashion_fails():
+    # Required on purpose: a default would hide that the model skipped the question.
+    data = {k: v for k, v in VALID.items() if k != "is_fashion"}
+    with pytest.raises(ValidationError):
+        ArticleTags.model_validate(data)
 
 
 def test_missing_summary_fails():

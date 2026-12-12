@@ -334,3 +334,42 @@ python -m tagging.tag_articles               # hasta 50 artículos sin etiquetar
 - **Temperature:** controla cuánto azar hay al elegir cada palabra. Con 0, el modelo elige casi siempre la más probable.
 - **Backoff exponencial:** esperar cada vez más entre reintentos (1 s, 2 s, 4 s...) para no saturar un servidor que ya va mal.
 - **Fallo de formato frente a fallo de criterio:** el primero se arregla con validación y código; el segundo se mide con una evaluación y se mejora con el prompt o con otro modelo.
+
+### Paso 4: campo `is_fashion` y versión del esquema
+
+**Qué:**
+
+- Campo nuevo y obligatorio, `is_fashion: bool`, en `ArticleTags`.
+- La definición de `sale` incluye ahora las subastas.
+- `SCHEMA_VERSION = 2` en `schema.py`, y una columna `schema_version` en `tagging.article_tags`. El script vuelve a etiquetar las filas de versiones anteriores.
+- La tabla gana las columnas `is_fashion` y `schema_version` con `ALTER TABLE ... ADD COLUMN IF NOT EXISTS`, sin perder datos.
+
+**Por qué:**
+
+- **El problema:** 8 de los 24 artículos de Hypebeast no eran de moda (Apple, Mercedes-Benz, LEGO, resorts), y no deben aparecer en el boletín.
+- **Opción descartada: filtrar `news_type = 'other'` en dbt.** Es gratis, pero mezcla dos preguntas distintas:
+  - `news_type` dice qué tipo de noticia es; `is_fashion` dice si es de moda.
+  - Un lanzamiento de Apple es `launch`, así que el filtro lo dejaría pasar.
+  - Una noticia de moda poco común puede acabar en `other`, así que el filtro la tiraría.
+- **Opción elegida: un campo propio, `is_fashion`.** Es más preciso y volver a etiquetarlo todo cuesta unos céntimos.
+- **Qué cuenta como moda:**
+  - ropa, calzado, complementos, joyería, relojes, textiles y el negocio de la moda;
+  - belleza y perfumes, solo si la marca es de moda;
+  - una colaboración con una marca de fuera, solo si el producto es de moda (LEGO × F1 no; Moncler × FAO Schwarz sí).
+- **Obligatorio y sin valor por defecto.** Si el modelo no contesta, es un error y se reintenta. Un `False` por defecto escondería que el modelo se saltó la pregunta. Hay un test para esto.
+- **Subastas como `sale`.** La misma noticia (el vestido de Lady Di en Sotheby's) salió como `sale` en un medio y como `other` en otro, porque la definición era ambigua.
+- **Versionar el esquema en vez de borrar la tabla.** Cada fila guarda con qué versión se etiquetó. Al cambiar el esquema o el prompt se sube el número, y solo se vuelve a etiquetar lo antiguo. Es más seguro que borrar, deja rastro de qué versión produjo cada etiqueta y es lo habitual en producción cuando cambia un prompt.
+- **`INSERT` con los nombres de las columnas.** `ALTER TABLE` añade las columnas nuevas al final. Un `INSERT ... VALUES` que depende del orden metería valores en la columna equivocada sin dar ningún error.
+
+**Cómo probarlo:**
+
+```powershell
+python -m pytest -q                                 # 16 tests en verde
+python -m tagging.tag_articles --dry-run --limit 500   # cuántos artículos faltan por etiquetar con v2
+python -m tagging.tag_articles --limit 500             # etiquetarlos todos (231, unos 5 céntimos)
+```
+
+**Conceptos:**
+
+- **Migración de esquema:** cambiar la estructura de una tabla que ya tiene datos sin perderlos. Aquí, con `ALTER TABLE ... ADD COLUMN IF NOT EXISTS`, que además se puede ejecutar varias veces sin problema.
+- **Versionado de prompts y esquemas:** guardar con cada resultado la versión que lo produjo. Permite volver a procesar solo lo afectado y comparar la calidad entre versiones.

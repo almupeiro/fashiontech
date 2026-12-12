@@ -6,6 +6,10 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+# Bump this when the schema or the prompt changes: rows tagged with an older version get re-tagged.
+# v1: first schema. v2: added is_fashion, auctions count as sale.
+SCHEMA_VERSION = 2
+
 QUOTES = "'\"‘’“”"  # the model sometimes wraps names in quotes: 'Girls Don't Cry'
 
 NewsType = Literal["launch", "collaboration", "sale", "runway", "business", "other"]
@@ -27,9 +31,19 @@ class ArticleTags(BaseModel):
             "Main kind of news. launch: a new product, collection or drop. "
             "collaboration: two or more brands or a brand and a person working together "
             "(use this even if the collaboration is being launched). "
-            "sale: discounts, promotions or resale. runway: fashion shows and fashion weeks. "
+            "sale: discounts, promotions, resale or auctions. runway: fashion shows and fashion weeks. "
             "business: results, funding, acquisitions, store openings, executives, strategy. "
             "other: anything else."
+        ),
+    )
+    # Required, no default: if the model skips it, validation fails and we retry.
+    is_fashion: bool = Field(
+        description=(
+            "true if the news is mainly about fashion: clothing, footwear, accessories, jewellery, "
+            "watches, textiles, or the fashion business (brands, retailers, results). "
+            "Beauty and fragrance count only when the brand is a fashion brand. "
+            "A collaboration with a non-fashion brand counts only if the product is fashion. "
+            "false for tech, cars, toys, games, food, travel, art or entertainment news."
         ),
     )
     garments: list[str] = Field(

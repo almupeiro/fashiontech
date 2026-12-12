@@ -1,0 +1,37 @@
+version: 2
+
+models:
+  - name: stg_articles
+    description: One row per article from the RSS feeds, dates in UTC.
+    columns:
+      - name: article_id
+        data_tests: [unique, not_null]
+      - name: source
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [FashionUnited, WWD, Hypebeast, Highsnobiety, FashionNetwork]
+      - name: published_week
+        description: Monday of the publication week (UTC).
+        data_tests: [not_null]
+
+  - name: stg_article_tags
+    description: One row per article tagged with the current schema version.
+    columns:
+      - name: article_id
+        data_tests:
+          - unique
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_articles')
+                field: article_id
+      - name: news_type
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [launch, collaboration, sale, runway, business, other]
+      - name: is_fashion
+        data_tests: [not_null]

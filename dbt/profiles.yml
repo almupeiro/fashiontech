@@ -1,0 +1,10 @@
+# DuckDB is a local file, so there are no secrets here and the profile can live in the repo.
+# Run dbt from the repo root: dbt build --project-dir dbt --profiles-dir dbt
+fashion_brief:
+  target: dev
+  outputs:
+    dev:
+      type: duckdb
+      path: "{{ env_var('DUCKDB_PATH', 'data/fashion_brief.duckdb') }}"
+      schema: analytics
+      threads: 1

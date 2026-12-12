@@ -373,3 +373,84 @@ python -m tagging.tag_articles --limit 500             # etiquetarlos todos (231
 
 - **Migración de esquema:** cambiar la estructura de una tabla que ya tiene datos sin perderlos. Aquí, con `ALTER TABLE ... ADD COLUMN IF NOT EXISTS`, que además se puede ejecutar varias veces sin problema.
 - **Versionado de prompts y esquemas:** guardar con cada resultado la versión que lo produjo. Permite volver a procesar solo lo afectado y comparar la calidad entre versiones.
+
+**Resultado del nuevo etiquetado (231 artículos, versión 2):** 0 fallos y $0.044 en total.
+
+| Medio | Moda | No moda |
+| --- | --- | --- |
+| FashionUnited | 135 | 8 |
+| Hypebeast | 22 | 22 |
+| WWD | 17 | 7 |
+| Highsnobiety | 14 | 6 |
+
+La mitad de Hypebeast no es moda, lo que confirma que el campo era necesario.
+
+## Hito 3: transformar con dbt
+
+dbt toma las tablas en bruto (`raw.articles`, `tagging.article_tags`) y construye con SQL tablas limpias y listas para consultar. Cada modelo es un `SELECT` en un fichero `.sql`, y dbt resuelve en qué orden construirlos.
+
+### Paso 1: proyecto dbt, fuentes y staging
+
+**Qué:**
+
+| Fichero | Para qué |
+| --- | --- |
+| `dbt/dbt_project.yml` | Configuración: staging como vista en el esquema `staging`, marts como tabla en `marts`; la variable `tag_schema_version` |
+| `dbt/profiles.yml` | Dónde está la base de datos (el `DUCKDB_PATH`, o `data/fashion_brief.duckdb` si no está definido) |
+| `dbt/macros/generate_schema_name.sql` | Que los esquemas se llamen `staging` y `marts`, no `analytics_staging` |
+| `models/staging/_sources.yml` | Declara las tablas de origen, con tests y control de frescura |
+| `models/staging/stg_articles.sql` | 1 fila por artículo, fechas en UTC y semana de publicación |
+| `models/staging/stg_article_tags.sql` | 1 fila por artículo etiquetado, solo con la versión actual del esquema |
+| `models/staging/_staging.yml` | Tests de los modelos de staging |
+
+**Por qué:**
+
+- **Capas staging → marts:**
+  - staging limpia y renombra, una tabla de origen por modelo;
+  - marts responde preguntas de negocio.
+  - Si cambia una fuente, solo hay que tocar su modelo de staging.
+- **Staging como vista y marts como tabla:**
+  - una vista no ocupa espacio y siempre lee los datos frescos;
+  - una tabla responde rápido, y es lo que consultarán el agente y Streamlit.
+- **Fuentes declaradas con `source()`, no con el nombre de la tabla escrito a mano:** dbt conoce así el linaje completo, de la fuente al mart, y puede probar las fuentes.
+- **Control de frescura:**
+  - avisa si `last_seen_at` lleva más de 24 h sin moverse y da error a las 72 h;
+  - es la primera alarma de que la ingesta ha dejado de funcionar.
+- **Fechas en UTC.** DuckDB muestra `timestamptz` en la zona horaria del ordenador (Europe/Madrid aquí). Sin pasar a UTC, un artículo del domingo a las 23:30 podría caer en semanas distintas según dónde se ejecute.
+- **Solo la versión actual del esquema en staging.** Las filas antiguas no tienen `is_fashion`. La versión está en una variable de dbt (`tag_schema_version`) y debe coincidir con `SCHEMA_VERSION` en Python. Que el número esté en dos sitios es una limitación conocida.
+- **No limpiamos el "Credits: ..." de FashionUnited en SQL.**
+  - Afecta a 55 resúmenes con forma `"Credits: Monos In Pictures Monos has teamed up..."`.
+  - Nada marca dónde acaba el pie de foto y empieza el texto, así que una regex cortaría frases buenas.
+  - Para mostrar texto limpio ya tenemos `summary_en`, generado por el LLM.
+- **`profiles.yml` dentro del repo.** Normalmente vive en `~/.dbt/` porque lleva contraseñas, pero DuckDB es un fichero local y no hay ninguna.
+- **`.user.yml` en `.gitignore`:** es un identificador anónimo que dbt crea por su cuenta.
+- **dbt Core 1.12.** dbt anuncia la versión 2, pero tenemos instalada la 1.12 con `dbt-duckdb` 1.11, que funciona. Cambiar de versión no aporta nada al proyecto.
+
+**Tests (15, todos en verde):**
+
+- `article_id` único y no nulo, en las fuentes y en staging.
+- `source` solo con los medios conocidos.
+- `news_type` solo con los 6 valores del esquema Pydantic.
+- `is_fashion` y `published_week` no nulos.
+- `relationships`: toda etiqueta apunta a un artículo que existe en `stg_articles`.
+
+**Cómo probarlo:**
+
+```powershell
+dbt build --project-dir dbt --profiles-dir dbt             # construye los modelos y pasa los tests
+dbt source freshness --project-dir dbt --profiles-dir dbt  # ¿la ingesta está al día?
+```
+
+Y para ver el resultado:
+
+```powershell
+python -c "import duckdb; c = duckdb.connect('data/fashion_brief.duckdb', read_only=True); print(c.sql('select published_week, count(*) from staging.stg_articles group by 1 order by 1'))"
+```
+
+**Conceptos:**
+
+- **Modelo de dbt:** un `SELECT` guardado en un fichero. dbt lo convierte en vista o tabla y lo construye en el orden correcto.
+- **`ref()` y `source()`:** cómo un modelo nombra a otro modelo o a una tabla de origen. Con ellos dbt dibuja el grafo de dependencias (DAG).
+- **Materialización:** cómo se guarda un modelo, como vista, tabla o incremental.
+- **Test de datos:** una consulta que busca filas que incumplen una regla. Si devuelve alguna, el test falla. `dbt build` construye y prueba en orden: si falla un test, no se construye lo que depende de él.
+- **Freshness:** comprobar cuánto hace que llegó el último dato de una fuente.

@@ -1,0 +1,23 @@
+name: fashion_brief
+version: "0.1.0"
+config-version: 2
+profile: fashion_brief
+
+model-paths: ["models"]
+macro-paths: ["macros"]
+test-paths: ["tests"]
+target-path: "target"
+clean-targets: ["target", "dbt_packages"]
+
+vars:
+  # Must match SCHEMA_VERSION in tagging/schema.py
+  tag_schema_version: 2
+
+models:
+  fashion_brief:
+    staging:
+      +materialized: view
+      +schema: staging
+    marts:
+      +materialized: table
+      +schema: marts

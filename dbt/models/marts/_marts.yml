@@ -1,0 +1,43 @@
+version: 2
+
+models:
+  - name: fct_articles
+    description: One row per tagged article, with its tags. Includes non-fashion articles (is_fashion = false).
+    columns:
+      - name: article_id
+        data_tests: [unique, not_null]
+      - name: is_fashion
+        data_tests: [not_null]
+
+  - name: fct_article_tags
+    description: One row per article and tag. tag_key is the lowercased value used for grouping.
+    columns:
+      - name: article_tag_id
+        description: article_id|tag_type|tag_key
+        data_tests: [unique, not_null]
+      - name: tag_type
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [brand, garment, colour, material]
+      - name: tag_key
+        data_tests: [not_null]
+      - name: article_id
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('fct_articles')
+                field: article_id
+
+  - name: weekly_brand_summary
+    description: One row per week, brand and news type, fashion articles only.
+    columns:
+      - name: weekly_brand_id
+        description: published_week|brand_key|news_type
+        data_tests: [unique, not_null]
+      - name: brand
+        description: Most frequent spelling of the brand across all weeks.
+        data_tests: [not_null]
+      - name: article_count
+        data_tests: [not_null]

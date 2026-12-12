@@ -16,7 +16,7 @@ Five pieces in a line. If a later piece fails, the earlier ones still work on th
 
 1. **Ingestion (dlt):** reads the RSS feeds and stores each article (title, link, date, summary, source) in the DuckDB table `raw.articles`. It merges on `article_id` (a hash of the normalised link), so running it again never creates duplicates.
 2. **Tagging (LLM):** for each article not tagged yet, the model returns JSON validated with Pydantic: brands, news type, garments, colours, materials, region and a one-line summary.
-3. **Models (dbt):** `stg_articles` cleans the data, `fct_article_tags` has one row per article and tag, and `weekly_brand_summary` counts articles by week, brand and type.
+3. **Models (dbt):** staging views (`stg_articles`, `stg_article_tags`) prepare the raw tables; `fct_articles` has one row per tagged article, `fct_article_tags` one row per article and tag, and `weekly_brand_summary` counts fashion articles by week, brand and type.
 4. **Agent (LangGraph):** two tools, `query_warehouse` (read-only SQL over the dbt models) and `search_articles` (search over the article texts). It answers questions and drafts the brief.
 5. **Interface and operations:** a Streamlit app to ask questions and read the brief. A `runs` table stores the date, tokens, cost and errors of each run.
 
@@ -48,7 +48,14 @@ fashion-brief/
 │   ├── schema.py        # Pydantic schema ArticleTags
 │   ├── llm.py           # client from .env, cost estimate
 │   └── tag_articles.py  # tag untagged articles -> tagging.article_tags
-├── dbt/                 # dbt project (staging, marts)
+├── dbt/
+│   ├── dbt_project.yml  # staging = views, marts = tables; tag_schema_version
+│   ├── profiles.yml     # DuckDB path (no secrets, so it lives in the repo)
+│   ├── macros/          # generate_schema_name: plain "staging" and "marts" schemas
+│   ├── models/staging/  # sources (with freshness), stg_articles, stg_article_tags
+│   ├── models/marts/    # fct_articles, fct_article_tags, weekly_brand_summary
+│   └── tests/           # singular tests, e.g. weekly summary reconciliation
+├── scripts/query.py     # run a read-only SQL query from the terminal
 ├── agent/               # LangGraph graph and tools
 ├── app/                 # Streamlit interface
 ├── evals/               # hand-labelled articles
@@ -109,7 +116,9 @@ Quality check: 30 articles are labelled by hand in `evals/`, and the model's tag
   - [x] Pydantic schema with tests.
   - [x] Tag 50 articles with DeepSeek, with one retry and token logging: 50/50 valid, 70% of input tokens from cache, about $0.01.
   - [x] Schema v2: `is_fashion` field and schema versioning, after finding that a third of Hypebeast's articles are not about fashion.
-- [ ] dbt project with `stg_articles`, `fct_article_tags` and `weekly_brand_summary`.
+- [x] dbt project with `stg_articles`, `fct_article_tags` and `weekly_brand_summary`.
+  - [x] Sources with freshness checks, staging views in UTC, only the current tag schema version.
+  - [x] Marts: `fct_articles`, `fct_article_tags`, `weekly_brand_summary` (fashion only). 34 tests, including a reconciliation test.
 - [ ] LangGraph agent with the `query_warehouse` tool, answering 3 test questions.
 - [ ] `search_articles` tool, weekly brief generation, and the `runs` table with tokens, cost and errors.
 - [ ] Streamlit app, evaluation on the 30 labelled articles, and a README with an architecture diagram.
@@ -126,6 +135,8 @@ Quality check: 30 articles are labelled by hand in `evals/`, and the model's tag
 | Schedule the pipeline weekly | Ingest several times a day, tag and write the brief weekly | Feeds only keep their latest 10 to 100 articles |
 | Basic schema | Schema with field descriptions, normalisation and tests | Cleaner data for dbt and fewer wasted retries |
 | No fashion filter | Required `is_fashion` field, versioned schema | A third of Hypebeast's articles are tech, cars or toys. Filtering `news_type = 'other'` would mix two questions and fail both ways |
+| Three dbt models | Two staging views and three marts, adding `fct_articles` | The agent needs whole articles (title, link, summary) to cite sources, not only tag counts |
+| `stg_articles` cleans the summaries | Summaries kept as they are | Photo captions ("Credits: ...") have no delimiter, so a regex would cut real sentences. `summary_en` from the LLM is the clean text |
 
 ## If time runs short
 

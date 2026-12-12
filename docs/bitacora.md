@@ -454,3 +454,56 @@ python -c "import duckdb; c = duckdb.connect('data/fashion_brief.duckdb', read_o
 - **Materialización:** cómo se guarda un modelo, como vista, tabla o incremental.
 - **Test de datos:** una consulta que busca filas que incumplen una regla. Si devuelve alguna, el test falla. `dbt build` construye y prueba en orden: si falla un test, no se construye lo que depende de él.
 - **Freshness:** comprobar cuánto hace que llegó el último dato de una fuente.
+
+### Paso 2: marts (`fct_articles`, `fct_article_tags`, `weekly_brand_summary`)
+
+**Qué:**
+
+| Modelo | Grano (qué es una fila) | Filas ahora |
+| --- | --- | --- |
+| `fct_articles` | 1 artículo etiquetado, con sus etiquetas (incluye los que no son de moda) | 231 |
+| `fct_article_tags` | 1 artículo y 1 etiqueta (marca, prenda, color o material) | 803 |
+| `weekly_brand_summary` | 1 semana, marca y tipo de noticia, solo moda | 352 |
+
+Además, `tests/assert_weekly_summary_reconciles.sql`, un test propio (ver más abajo).
+
+**Por qué:**
+
+- **`fct_articles`, un modelo que no estaba en el plan.** El agente del hito 4 necesitará consultar artículos enteros (título, enlace, resumen), no solo etiquetas sueltas. Guarda también los que no son de moda, con `is_fashion = false`. Filtrar es decisión de cada consumidor, y así se puede auditar lo que se descartó.
+- **`fct_article_tags`: de listas a filas** (con `unnest`):
+  - Con listas, "¿cuántos artículos mencionan Nike?" necesita funciones de listas.
+  - Con una fila por etiqueta es un `GROUP BY` normal, que entiende cualquiera y cualquier herramienta.
+  - Las cuatro clases de etiqueta van en la misma tabla con una columna `tag_type`, en vez de cuatro tablas casi iguales.
+- **`tag_key = lower(trim(valor))` para agrupar y `tag_value` para mostrar.** Funciona en los datos: `Puma`/`PUMA` y `Adidas`/`adidas` quedan agrupadas.
+- **Nombre visible de la marca: la grafía más usada en todas las semanas.**
+  - Así una marca se escribe igual todas las semanas.
+  - Los empates se resuelven por orden alfabético, para que el resultado no cambie de una ejecución a otra (determinista).
+- **Grano semana × marca × tipo de noticia.** El boletín cuenta "Nike: 3 lanzamientos y 2 colaboraciones". Si se quiere el total por marca, basta con sumar. Además guarda en qué medios salió (`sources`) y los `article_ids`, para que el agente pueda citar los artículos.
+- **Claves sustitutas** (`article_tag_id`, `weekly_brand_id`) que juntan las columnas del grano. Sirven para comprobar el grano con un simple test `unique`, sin instalar el paquete `dbt_utils`.
+- **Test de conciliación.** La suma de `article_count` del resumen tiene que coincidir con el número de pares (artículo de moda, marca) del detalle. Si un `JOIN` pierde o duplica filas, este test lo detecta; los tests de columna no lo verían.
+
+**Lo que se ve en los datos (semana del 7 de diciembre):**
+
+- Las primeras marcas son Nike (10 artículos), Adidas (8), LVMH y Louis Vuitton (4).
+- **Christina Stambolian sale con 3 artículos de tipo `sale`.** Es la diseñadora del vestido de Lady Di subastado, contado por tres medios. Aquí se ve la limitación conocida: la misma noticia en varios medios cuenta varias veces.
+- **Cola larga:** 432 menciones de marca y 360 marcas distintas. La mayoría sale una sola vez.
+- **LVMH y Louis Vuitton son marcas separadas.** El modelo no sabe qué marca pertenece a qué grupo; para eso haría falta una tabla de jerarquía de marcas.
+- **32 artículos de moda no tienen ninguna marca** (por ejemplo, las estadísticas de precios de consumo). No aparecen en `weekly_brand_summary`, pero sí en `fct_articles`.
+
+**Cómo probarlo:**
+
+```powershell
+dbt build --project-dir dbt --profiles-dir dbt     # 34 de 34 en verde
+python scripts/query.py "select brand, sum(article_count) n from marts.weekly_brand_summary where published_week = '2026-12-07' group by 1 order by 2 desc, 1 limit 10"
+```
+
+**Conceptos:**
+
+- **Grano:** qué representa exactamente una fila. Es lo primero que se decide en un modelo, y casi todos los errores de "las cifras no cuadran" son errores de grano.
+- **Tabla de hechos (`fct_`):** registra sucesos (un artículo, una mención) y se agrega con `GROUP BY`.
+- **Unpivot / `unnest`:** convertir columnas o listas en filas.
+- **Clave sustituta:** un identificador construido a partir de las columnas del grano.
+- **Test singular:** un `.sql` propio en `tests/` que devuelve filas cuando algo va mal. Los tests genéricos (`unique`, `not_null`) comprueban columnas; los singulares, reglas de negocio.
+- **Conciliación:** comprobar que un total sale igual calculado por dos caminos.
+
+**Problema encontrado:** el comando `python -c "...\"...\""` fallaba. PowerShell 5.1 estropea las comillas dobles escapadas que se pasan a un programa externo. La solución es `scripts/query.py`, que recibe la consulta SQL como un solo argumento y la ejecuta en modo solo lectura. Dentro de la consulta solo se usan comillas simples.

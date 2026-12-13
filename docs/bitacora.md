@@ -1102,3 +1102,85 @@ Abre http://127.0.0.1:8000. Haz una pregunta en Ask y mira los pasos, lee el bol
 - **XSS (Cross-Site Scripting):** que un texto controlado por otro acabe ejecutándose como código en tu página. Se evita escapando antes de mostrar.
 - **Cliente fino:** una interfaz sin lógica de negocio propia, que solo llama a la API y muestra lo que recibe.
 - **Accesibilidad:** que la información no dependa solo del color, que haya foco visible al navegar con el teclado y que las pestañas tengan roles ARIA.
+
+### Paso 3: portada "This week" con gráficos y fotos
+
+**Qué:** una pestaña nueva, **This week**, que es ahora la portada. Tiene:
+
+- **Cabecera tipo moodboard:** un collage de 4 fotos, el título y cuatro cifras de la semana (artículos de moda, marca con más cobertura, color de la semana y material principal).
+- **The week in colour:** una franja donde cada color ocupa un ancho proporcional a sus artículos, y debajo una muestra por color con su nombre y su número. Se dibujan con el color real (negro como negro, burdeos como burdeos) gracias a un diccionario de los 34 nombres de color que ha etiquetado el modelo.
+- **Brands with the most coverage:** barras horizontales.
+- **Materials** y **Garments:** dos rankings pequeños, uno al lado del otro.
+- **What kind of news:** cuántos artículos de cada tipo (negocio, colaboraciones, lanzamientos…).
+- Al pasar el ratón sale el número exacto y su porcentaje sobre la semana. **Al hacer clic en una barra o un color se abre la búsqueda con esa palabra:** el gráfico sirve de entrada a los artículos.
+- Selector de semana.
+
+Ficheros:
+
+- `GET /api/trends?week=`: endpoint nuevo en `app/api.py`. Solo SQL, sin LLM, así que es gratis.
+- `app/static/img/`: las fotos, `photos.json` (fichero, autor, enlace y texto alternativo) y `CREDITS.md`.
+- 3 tests nuevos en `tests/test_api.py`.
+
+**Por qué así:**
+
+- **Gráficos de "esta semana" y no de tendencias en el tiempo.** Solo hay dos semanas de datos, y la primera tiene 23 artículos porque la recogida empezó un jueves. Una línea de tendencia con dos puntos, uno de ellos incompleto, diría que todo "sube un 700 %". Sería un gráfico bonito y falso. Cuando haya 3 o 4 semanas completas, el siguiente paso es añadir "frente a la semana pasada" a cada ranking. Si la semana elegida tiene menos de 50 artículos, la página lo avisa.
+- **Contar artículos, no menciones:** `count(distinct article_id)`. Si un artículo dice "black" tres veces, cuenta una. Es la misma regla que en el agente y en el boletín, y un test lo comprueba.
+- **Empates:** se muestra el top 10 más los empatados con el último puesto, con un máximo de 15 filas para que un empate de 20 marcas no desborde el gráfico. El pie lo dice: "Top 14 of 299 brands; ties share a place". Así nunca se esconde en silencio una marca que tiene los mismos artículos que otra que sí aparece.
+- **Reglas de visualización aplicadas:**
+  - Barras horizontales: los nombres de marca son largos y así se leen sin girarlos.
+  - Todas parten de cero.
+  - Un solo color (orquídea) porque es una sola serie: el color no significa nada aquí, la longitud sí.
+  - El valor aparece escrito al final de cada barra.
+  - En la paleta, el color es el dato, pero siempre va acompañado de su nombre y su número, para que se entienda con daltonismo.
+  - Los colores claros (white, off-white, cream) llevan un borde fino para no desaparecer sobre el fondo blanco.
+  - Cada gráfico tiene un pie que explica qué se cuenta y sobre qué total.
+- **Accesibilidad:** cada barra es un botón con `aria-label` ("Nike: 10 articles (6% of the week)"), se puede recorrer con el teclado y el tooltip también aparece al enfocarla.
+- **Sin librerías de gráficos:** son `div` con ancho proporcional. Para barras y franjas basta, no añade dependencias y cada píxel se controla con el CSS del resto de la página.
+
+**Las fotos, y por qué no de Pinterest:**
+
+- Las fotos de Pinterest (y las de los propios artículos) tienen derechos de sus autores o de los medios. Publicarlas en una web y en un repositorio público sería usarlas sin permiso. Para una empresa de moda los derechos de imagen son un tema serio.
+- Usé **Unsplash con el filtro de licencia libre**. Comprobé en la página de cada foto que pone "Free to use under the Unsplash License" y que no es Unsplash+ (de pago).
+- Descarté candidatas en las que se veía el logo de una marca (un bolso de Prada, otro de Jacquemus), porque la portada no debe parecer que promociona a nadie.
+- Las elegí por paleta: rosa, crema y nude, a juego con la web.
+- Están descargadas a 700-900 px de ancho, unos 500 KB en total, para que la página cargue rápido.
+- Los créditos aparecen al pie de la portada y en `img/CREDITS.md`, con el aviso "Mood images only, not from the articles", para que nadie piense que son fotos de las noticias.
+
+**Revisión visual:**
+
+- Hice capturas con Edge en modo headless, en escritorio y en móvil.
+- En móvil, Edge headless no deja ventanas de menos de unos 500 px, así que la captura salía cortada. La repetí metiendo la página en un `iframe` de 390 px y se vio que la maquetación sí cabe. Lo único que fallaba eran las pestañas, que se partían en dos líneas ("This / week"); ahora van en una línea y se desplazan de lado si no caben.
+
+**Cómo probarlo:**
+
+```powershell
+python -m pytest -q      # 82 tests
+python -m app            # si ya tenías el servidor abierto, ciérralo con Ctrl+C y vuelve a abrirlo
+```
+
+Abre http://127.0.0.1:8000. Pasa el ratón por los colores y las barras, haz clic en "Nike" o en "black" y cambia de semana.
+
+**Conceptos:**
+
+- **Honestidad en visualización:** un gráfico puede mentir sin que haya un solo dato falso, por ejemplo mostrando una tendencia con dos puntos o cortando un eje. Las decisiones de forma también forman parte del análisis.
+- **Licencias de imágenes:** que una foto esté en internet no da permiso para usarla. Unsplash y Pexels tienen licencias que permiten el uso; Pinterest no da ese permiso.
+- **Texto alternativo (`alt`):** la descripción de una imagen para lectores de pantalla.
+
+**Rediseño: de "app generada" a revista impresa.** Tras ver la primera versión, la usuaria dijo que la web "lucía muy AI generated", y tenía razón. Tenía los tics típicos de las interfaces generadas: degradado de rosa a lila en la cabecera, tarjetas flotantes con esquinas redondeadas y sombra, botones en forma de píldora y con degradado, e iconos decorativos (✦ ▦ ⌕). El nuevo diseño imita una revista de moda impresa:
+
+- **Papel y tinta:** fondo crema (`#f5efe4`), texto casi negro cálido, y el rosa y el morado solo como acentos de tinta. Sin degradados.
+- **Cabecera de portada:** línea de edición ("Vol. I · No. 50 · December 2026", donde el número es la semana ISO), el título grande en Fraunces con *Brief* en cursiva rosa, un subtítulo en cursiva y la navegación entre una línea simple y una doble.
+- **Secciones separadas por filetes** (líneas finas) en vez de tarjetas, y numeradas como en una revista: 01, 02…
+- **Botones rectangulares** con texto en versalitas. Los ejemplos de preguntas son texto en cursiva subrayado, no píldoras.
+- **Los pasos del agente** llevan etiquetas de texto ("Search", "Data") en vez de iconos.
+- **El boletín** se compone como un artículo, con ancho de columna limitado para que las líneas sean cómodas de leer.
+
+**Imágenes, segunda versión.** Las fotos de stock de la primera versión no gustaron. A la usuaria le gusta el estilo "fashion aesthetic" de Pinterest, pero esas imágenes no se pueden usar: que una foto sea pública no da permiso para publicarla, y citar al autor no sustituye a la licencia. Se buscaron imágenes con ese espíritu y con licencia libre:
+
+- **Seis bocetos originales de Marie-Louise Carven (1949-1952)** del Palais Galliera, el museo de la moda de París, publicados por Europeana con licencia de dominio público (CC0).
+- **Una foto de 1973 de Documerica** (proyecto fotográfico de la agencia medioambiental de EE. UU.): gente con abrigos de los 70 bajando del ferry de Staten Island.
+- **Una ilustración a tinta de Tatiana Zhukova** (Unsplash).
+
+Se muestran como **recortes pegados en un moodboard**: con marco de papel, ligeramente girados, con una tira de cinta adhesiva y un pie escrito ("Magnolia, 1949"). Se recolocan al pasar el ratón. Créditos y licencias en `app/static/img/CREDITS.md` y al pie de la página.
+
+Se descartaron fotos en las que se leía una marca (Vogue, Prada, Jacquemus, el logo del fondo de una pasarela).

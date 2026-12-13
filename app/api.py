@@ -118,6 +118,37 @@ def read_rows(sql: str, params: list | None = None) -> list[dict]:
         return [dict(zip(columns, row)) for row in relation.fetchall()]
 
 
+TREND_TOP = 10      # items per ranking; ties at the cut-off are kept...
+TREND_MAX = 15      # ...up to this many, so a 20-way tie cannot flood a chart
+
+# Fashion articles per tag in one week. An article that mentions "black" twice counts once.
+TAG_COUNTS_SQL = f"""
+    with counts as (
+        select tag_key as key, mode(tag_value) as label, count(distinct article_id) as articles
+        from marts.fct_article_tags
+        where published_week = ? and is_fashion and tag_type = ?
+        group by tag_key
+    )
+    select key, label, articles, count(*) over () as distinct_total from counts
+    qualify rank() over (order by articles desc) <= {TREND_TOP}
+    order by articles desc, key
+    limit {TREND_MAX}
+"""
+
+BRAND_COUNTS_SQL = f"""
+    with counts as (
+        select brand_key as key, any_value(brand) as label, sum(article_count)::int as articles
+        from marts.weekly_brand_summary
+        where published_week = ?
+        group by brand_key
+    )
+    select key, label, articles, count(*) over () as distinct_total from counts
+    qualify rank() over (order by articles desc) <= {TREND_TOP}
+    order by articles desc, key
+    limit {TREND_MAX}
+"""
+
+
 def provider_error(e: openai.APIError) -> HTTPException:
     if isinstance(e, openai.AuthenticationError):
         return HTTPException(502, "The LLM provider rejected the API key (LLM_API_KEY in .env).")
@@ -145,6 +176,49 @@ def health() -> dict:
     except duckdb.Error as e:
         raise HTTPException(503, f"Database not ready: {e}")
     return {"status": "ok", **row}
+
+
+@app.get("/api/trends", tags=["trends"], dependencies=protected)
+def trends(week: date | None = Query(default=None, description="Monday of the week; latest if empty")) -> dict:
+    """What fashion news talked about in one week: brands, colours, materials, garments, news types.
+
+    Counts are fashion articles, not mentions. No LLM involved: plain SQL over the marts.
+    """
+    weeks = read_rows("""
+        select published_week as week, count(*) as articles, min(published_at_utc) as first_article
+        from marts.fct_articles where is_fashion group by 1 order by 1 desc
+    """)
+    if not weeks:
+        raise HTTPException(404, "No tagged fashion articles yet.")
+    by_week = {w["week"]: w for w in weeks}
+    week = week or weeks[0]["week"]
+    if week not in by_week:
+        raise HTTPException(404, f"No fashion articles in the week of {week}.")
+
+    def ranking(sql: str, params: list) -> dict:
+        rows = read_rows(sql, params)
+        total = rows[0].pop("distinct_total") if rows else 0
+        for r in rows[1:]:
+            r.pop("distinct_total")
+        return {"items": rows, "distinct": total}
+
+    def tags(tag_type: str) -> dict:
+        return ranking(TAG_COUNTS_SQL, [week, tag_type])
+
+    return {
+        "week": week,
+        "fashion_articles": by_week[week]["articles"],
+        "weeks": [{"week": w["week"], "articles": w["articles"]} for w in weeks],
+        "brands": ranking(BRAND_COUNTS_SQL, [week]),
+        "colours": tags("colour"),
+        "materials": tags("material"),
+        "garments": tags("garment"),
+        "news_types": read_rows("""
+            select news_type as key, news_type as label, count(*) as articles
+            from marts.fct_articles where published_week = ? and is_fashion
+            group by 1 order by articles desc, key
+        """, [week]),
+    }
 
 
 @app.post("/api/ask", tags=["agent"], response_model=AskResponse, dependencies=protected)

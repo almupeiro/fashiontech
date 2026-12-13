@@ -11,15 +11,16 @@
 </head>
 <body>
   <header class="masthead">
-    <div class="masthead-inner">
-      <div>
-        <h1 class="logo">Fashion <em>Brief</em></h1>
-        <p class="tagline">Weekly fashion intelligence, from the news to your team</p>
-      </div>
-      <div id="health" class="health" aria-live="polite">Loading…</div>
+    <div class="issue-line">
+      <span id="issue-no">Vol. I</span>
+      <span id="health" class="health" aria-live="polite">Loading…</span>
+      <span id="issue-date"></span>
     </div>
+    <h1 class="logo">Fashion <em>Brief</em></h1>
+    <p class="tagline">The week in fashion news, read, counted and summarised</p>
     <nav class="tabs" role="tablist" aria-label="Sections">
-      <button class="tab active" role="tab" data-tab="ask" aria-selected="true">Ask</button>
+      <button class="tab active" role="tab" data-tab="week" aria-selected="true">This week</button>
+      <button class="tab" role="tab" data-tab="ask" aria-selected="false">Ask</button>
       <button class="tab" role="tab" data-tab="brief" aria-selected="false">Weekly brief</button>
       <button class="tab" role="tab" data-tab="search" aria-selected="false">Search</button>
       <button class="tab" role="tab" data-tab="costs" aria-selected="false">Costs</button>
@@ -27,8 +28,59 @@
   </header>
 
   <main>
+    <!-- This week -->
+    <section id="tab-week" class="panel" role="tabpanel">
+      <div class="moodboard" id="mood"></div>
+      <div class="hero-text">
+        <p class="kicker" id="hero-week">This week</p>
+        <h2 class="hero-title">What fashion <em>talked about</em></h2>
+        <div class="hero-stats" id="hero-stats"></div>
+      </div>
+
+      <div class="toolbar">
+        <label for="trend-week">Week of</label>
+        <select id="trend-week"></select>
+        <span class="spacer"></span>
+        <span class="hint-inline">Click a bar to see its articles</span>
+      </div>
+      <p id="trend-note" class="notice" hidden></p>
+
+      <div class="card">
+        <h2><span class="num">01</span>The week in colour</h2>
+        <p class="hint" id="colour-caption"></p>
+        <div class="colour-strip" id="colour-strip"></div>
+        <div class="swatches" id="swatches"></div>
+      </div>
+
+      <div class="card">
+        <h2><span class="num">02</span>Brands with the most coverage</h2>
+        <p class="hint" id="brand-caption"></p>
+        <div class="bars" id="brand-bars"></div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <h2><span class="num">03</span>Materials</h2>
+          <p class="hint" id="material-caption"></p>
+          <div class="bars compact" id="material-bars"></div>
+        </div>
+        <div class="card">
+          <h2><span class="num">04</span>Garments</h2>
+          <p class="hint" id="garment-caption"></p>
+          <div class="bars compact" id="garment-bars"></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2><span class="num">05</span>What kind of news</h2>
+        <p class="hint" id="type-caption"></p>
+        <div class="bars" id="type-bars"></div>
+      </div>
+      <p class="credits" id="photo-credits"></p>
+    </section>
+
     <!-- Ask -->
-    <section id="tab-ask" class="panel active" role="tabpanel">
+    <section id="tab-ask" class="panel" role="tabpanel" hidden>
       <div class="card ask-card">
         <h2>Ask about this week's fashion news</h2>
         <p class="hint">The assistant looks up the articles and the numbers, and shows you each step.</p>
@@ -91,6 +143,7 @@
     <a href="/docs">API docs</a>
   </footer>
 
+  <div id="tooltip" class="tooltip" role="status" hidden></div>
   <script src="/static/app.js"></script>
 </body>
 </html>

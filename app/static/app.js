@@ -114,6 +114,7 @@ function showTab(name) {
     t.setAttribute("aria-selected", on);
   });
   document.querySelectorAll(".panel").forEach((p) => { p.hidden = p.id !== `tab-${name}`; });
+  if (name === "week" && !loaded.week) { loaded.week = true; loadPhotos(); loadTrends(); }
   if (name === "brief" && !loaded.brief) { loaded.brief = true; loadWeeks(); }
   if (name === "costs") loadCosts();   // always fresh
   history.replaceState(null, "", `#${name}`);
@@ -124,8 +125,14 @@ document.querySelectorAll(".tab").forEach((t) => t.addEventListener("click", () 
 async function loadHealth() {
   try {
     const h = await (await fetch("/api/health")).json();
-    $("#health").innerHTML = `<span class="dot"></span><strong>${fmtInt(h.tagged_articles)}</strong> articles · ` +
-      `latest week <strong>${fmtDate(h.latest_week)}</strong> · updated ${fmtDate(h.last_ingest, true)}`;
+    $("#health").innerHTML = `<span class="dot"></span>${fmtInt(h.tagged_articles)} articles · updated ${fmtDate(h.last_ingest, true)}`;
+    // Like a magazine issue: the ISO week number of the latest week, and its month.
+    const monday = new Date(h.latest_week + "T00:00:00");
+    const thursday = new Date(monday); thursday.setDate(monday.getDate() + 3);
+    const jan1 = new Date(thursday.getFullYear(), 0, 1);
+    const weekNo = Math.ceil(((thursday - jan1) / 86400000 + 1) / 7);
+    $("#issue-no").textContent = `Vol. I · No. ${weekNo}`;
+    $("#issue-date").textContent = monday.toLocaleDateString("en-GB", { month: "long", year: "numeric" });
   } catch (_) {
     $("#health").innerHTML = '<span class="dot off"></span>API not reachable';
   }
@@ -141,7 +148,7 @@ $("#question").addEventListener("keydown", (e) => {
 function addStep(kind, html, detail) {
   const step = document.createElement("div");
   step.className = `step ${kind}`;
-  const icon = { sql: "▦", search: "⌕", thinking: "✦", stop: "!" }[kind] || "•";
+  const icon = { sql: "Data", search: "Search", thinking: "…", stop: "Note" }[kind] || "";
   step.innerHTML = `<span class="icon" aria-hidden="true">${icon}</span><div class="body">${html}</div>`;
   if (detail) {
     const d = document.createElement("details");
@@ -362,6 +369,170 @@ async function loadCosts() {
   }
 }
 
+// --- This week (charts) ----------------------------------------------------------------
+// Photos live in /static/img. Each one keeps its photographer's credit (see img/CREDITS.md).
+const PHOTOS = [];   // filled in by img/photos.json if present
+
+// The colour IS the data here, so swatches use the colour itself (with its name beside it).
+const COLOUR_HEX = {
+  "baby pink": "#f4c2c2", black: "#1c1a1d", "blu nettuno": "#1f4e8c", blue: "#2f6fd0",
+  bronze: "#a8693a", brown: "#6b4226", cream: "#f3e9d2", "dark grey": "#4a4a4a",
+  "deep royal blue": "#1d3f9a", "earth brown": "#7a5230", "emerald green": "#1b7f5a",
+  "glacier blue": "#a9d3e6", gold: "#c9a13b", green: "#3f8f4a", grey: "#9a9a9a",
+  gunmetal: "#53565b", "midnight emerald": "#0f4d3f", "off-white": "#f5f1e8", orange: "#e9822f",
+  pink: "#e78bb0", red: "#c8202f", ruby: "#9b1b30", russet: "#80461b", "saddle tan": "#a0703c",
+  sand: "#d8c29d", scarlet: "#e0301e", silver: "#c0c4c8", tan: "#c8a27a",
+  tortoiseshell: "linear-gradient(135deg,#3b2414 25%,#a0642a 50%,#3b2414 75%)",
+  "translucent green": "#b8dcb5", volt: "#cdf20f", wheat: "#e8d3a2", white: "#ffffff", yellow: "#f2cf3a",
+};
+const isLight = (hex) => {
+  const m = /^#([\da-f]{2})([\da-f]{2})([\da-f]{2})$/i.exec(hex || "");
+  if (!m) return false;
+  const [r, g, b] = m.slice(1).map((h) => parseInt(h, 16));
+  return 0.299 * r + 0.587 * g + 0.114 * b > 200;
+};
+const NEWS_TYPES = { business: "Business & retail", collaboration: "Collaborations", launch: "Launches",
+  runway: "Runway", sale: "Sales & discounts", other: "Other fashion news" };
+const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+// One tooltip for every chart, positioned next to the pointer (or the focused bar).
+function tip(el, text) {
+  const t = $("#tooltip");
+  const show = (x, y) => { t.textContent = text; t.hidden = false;
+    t.style.left = Math.min(x + 14, innerWidth - t.offsetWidth - 8) + "px"; t.style.top = (y + 14) + "px"; };
+  el.addEventListener("mousemove", (e) => show(e.clientX, e.clientY));
+  el.addEventListener("focus", () => { const r = el.getBoundingClientRect(); show(r.left + r.width / 2, r.bottom - 10); });
+  el.addEventListener("mouseleave", () => { t.hidden = true; });
+  el.addEventListener("blur", () => { t.hidden = true; });
+}
+
+// Clicking a bar searches for it: the chart is the way in to the articles.
+function searchFor(text) {
+  $("#search-input").value = text;
+  showTab("search");
+  $("#search-form").requestSubmit();
+}
+
+function caption(ranking, noun, total) {
+  const shown = ranking.items.length;
+  const more = ranking.distinct - shown;
+  return `Fashion articles that mention each ${noun}, out of ${total}.` +
+    (more > 0 ? ` Top ${shown} of ${ranking.distinct} ${noun}s; ties share a place.` : "");
+}
+
+// Horizontal bars: label, bar from a zero baseline, value at the end. One hue: one series.
+function renderBars(box, items, { label = (x) => x.label, clickable = true, total } = {}) {
+  box.innerHTML = "";
+  if (!items.length) { box.innerHTML = '<p class="empty">Nothing tagged this week.</p>'; return; }
+  const max = Math.max(...items.map((x) => x.articles));
+  for (const item of items) {
+    const row = document.createElement(clickable ? "button" : "div");
+    row.className = "bar-row";
+    if (clickable) row.type = "button";
+    const name = label(item);
+    row.innerHTML = `<span class="bar-label"></span>
+      <span class="bar-track"><span class="bar" style="width:${(100 * item.articles / max).toFixed(1)}%"></span></span>
+      <span class="bar-value">${item.articles}</span>`;
+    row.querySelector(".bar-label").textContent = name;
+    const share = total ? ` (${Math.round(100 * item.articles / total)}% of the week)` : "";
+    row.setAttribute("aria-label", `${name}: ${plural(item.articles, "article")}${share}`);
+    tip(row, `${name}: ${plural(item.articles, "article")}${share}${clickable ? " · click to see them" : ""}`);
+    if (clickable) row.addEventListener("click", () => searchFor(name));
+    box.append(row);
+  }
+}
+
+function renderColours(ranking, total) {
+  const items = ranking.items;
+  const sum = items.reduce((s, x) => s + x.articles, 0);
+  const strip = $("#colour-strip"), swatches = $("#swatches");
+  strip.innerHTML = ""; swatches.innerHTML = "";
+  if (!items.length) { swatches.innerHTML = '<p class="empty">No colours tagged this week.</p>'; return; }
+  for (const c of items) {
+    const fill = COLOUR_HEX[c.key] || "#d9d2d8";
+    const light = isLight(fill) ? " light" : "";
+    const text = `${c.label}: ${plural(c.articles, "article")} · click to see them`;
+    // A strip where each colour's width is its share: the week's palette at a glance.
+    const seg = document.createElement("button");
+    seg.type = "button"; seg.className = "seg" + light;
+    seg.style.flexGrow = c.articles; seg.style.background = fill;
+    seg.setAttribute("aria-label", `${c.label}: ${plural(c.articles, "article")}`);
+    tip(seg, text); seg.addEventListener("click", () => searchFor(c.label));
+    strip.append(seg);
+    // And a swatch card per colour, with its name and count in text, never colour alone.
+    const card = document.createElement("button");
+    card.type = "button"; card.className = "swatch";
+    card.innerHTML = `<span class="chip-colour${light}" style="background:${fill}"></span>
+      <span class="swatch-name"></span><span class="swatch-count">${plural(c.articles, "article")}</span>`;
+    card.querySelector(".swatch-name").textContent = c.label;
+    tip(card, text); card.addEventListener("click", () => searchFor(c.label));
+    swatches.append(card);
+  }
+  const more = ranking.distinct - items.length;
+  $("#colour-caption").textContent = `Colours named in the week's ${total} fashion articles. ` +
+    `The strip shows each colour's share of ${sum} mentions` + (more > 0 ? `; ${more} more colours mentioned once.` : ".");
+}
+
+function renderHero(d) {
+  const top = (r) => r.items[0];
+  const stat = (value, label) => `<div class="stat"><span class="stat-value"></span><span class="stat-label">${label}</span></div>`;
+  $("#hero-week").textContent = `Week of ${fmtDate(String(d.week))}`;
+  const stats = [
+    [fmtInt(d.fashion_articles), "fashion articles"],
+    [top(d.brands)?.label, "most covered brand"],
+    [top(d.colours)?.label, "colour of the week"],
+    [top(d.materials)?.label, "top material"],
+  ].filter(([v]) => v);
+  $("#hero-stats").innerHTML = stats.map(([, l]) => stat("", l)).join("");
+  $("#hero-stats").querySelectorAll(".stat-value").forEach((el, i) => { el.textContent = stats[i][0]; });
+}
+
+async function loadPhotos() {
+  try {
+    const photos = await (await fetch("/static/img/photos.json")).json();
+    PHOTOS.push(...photos);
+  } catch (_) { /* no photos yet: the hero keeps its gradient */ }
+  // Clippings pinned to a board: each keeps its caption, like a cut-out with its label.
+  $("#mood").innerHTML = PHOTOS.map((p, i) =>
+    `<figure class="clip clip-${i}"><img src="/static/img/${encodeURIComponent(p.file)}" alt="${escapeHtml(p.alt || "")}">` +
+    `<figcaption>${escapeHtml(p.caption || "")}</figcaption></figure>`).join("");
+  $("#mood").hidden = !PHOTOS.length;
+  const authors = [...new Map(PHOTOS.map((p) => [p.author, p])).values()];
+  $("#photo-credits").innerHTML = PHOTOS.length ? "Images: " + authors.map((p) =>
+    `<a href="${escapeHtml(p.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(p.author)}</a>`).join(" · ") +
+    ". Sketches by Carven are public domain; all via Unsplash. Mood images only, not from the articles." : "";
+}
+
+async function loadTrends(week) {
+  try {
+    const d = await api("/api/trends" + (week ? `?week=${week}` : ""));
+    const select = $("#trend-week");
+    select.innerHTML = d.weeks.map((w) =>
+      `<option value="${w.week}">${fmtDate(String(w.week))} · ${w.articles} articles</option>`).join("");
+    select.value = d.week;
+    // Honest about thin weeks: a week with few articles is not a trend.
+    const small = d.fashion_articles < 50;
+    $("#trend-note").hidden = !small;
+    $("#trend-note").textContent = small
+      ? `Only ${d.fashion_articles} fashion articles this week (collection had just started), so counts are small.` : "";
+
+    renderHero(d);
+    renderColours(d.colours, d.fashion_articles);
+    renderBars($("#brand-bars"), d.brands.items, { total: d.fashion_articles });
+    $("#brand-caption").textContent = caption(d.brands, "brand", d.fashion_articles);
+    renderBars($("#material-bars"), d.materials.items, { total: d.fashion_articles });
+    $("#material-caption").textContent = caption(d.materials, "material", d.fashion_articles);
+    renderBars($("#garment-bars"), d.garments.items, { total: d.fashion_articles });
+    $("#garment-caption").textContent = caption(d.garments, "garment", d.fashion_articles);
+    renderBars($("#type-bars"), d.news_types, { label: (x) => NEWS_TYPES[x.key] || x.label, clickable: false,
+                                                total: d.fashion_articles });
+    $("#type-caption").textContent = `Each of the ${d.fashion_articles} fashion articles has one type, chosen by the tagging model.`;
+  } catch (err) {
+    $("#trend-note").hidden = false; $("#trend-note").className = "notice error"; $("#trend-note").textContent = err.message;
+  }
+}
+$("#trend-week").addEventListener("change", (e) => loadTrends(e.target.value));
+
 // --- Start -----------------------------------------------------------------------------
 loadHealth();
-showTab(["ask", "brief", "search", "costs"].includes(location.hash.slice(1)) ? location.hash.slice(1) : "ask");
+showTab(["week", "ask", "brief", "search", "costs"].includes(location.hash.slice(1)) ? location.hash.slice(1) : "week");

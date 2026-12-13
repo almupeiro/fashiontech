@@ -122,3 +122,64 @@ def test_api_key_when_configured(client, monkeypatch):
     assert client.get("/api/briefs", headers={"X-API-Key": "wrong"}).status_code == 401
     assert client.get("/api/briefs", headers={"X-API-Key": "secret-123"}).status_code == 200
     assert client.get("/api/health").status_code == 200      # health stays open
+
+
+# --- /api/trends ---------------------------------------------------------------------------
+
+@pytest.fixture
+def trends_client(tmp_path, monkeypatch):
+    """Week 2026-12-07: a1, a2, a3 are fashion, a4 is not. a1 names 'black' twice."""
+    db_path = str(tmp_path / "trends.duckdb")
+    with duckdb.connect(db_path) as con:
+        con.execute("create schema marts")
+        con.execute("""create table marts.fct_articles as select * from (values
+            ('a1', date '2026-12-07', true,  'launch',   timestamptz '2026-12-08 10:00:00+00'),
+            ('a2', date '2026-12-07', true,  'business', timestamptz '2026-12-09 10:00:00+00'),
+            ('a3', date '2026-12-07', true,  'launch',   timestamptz '2026-12-09 11:00:00+00'),
+            ('a4', date '2026-12-07', false, 'other',    timestamptz '2026-12-09 12:00:00+00'),
+            ('b1', date '2026-11-30', true,  'runway',   timestamptz '2026-12-04 10:00:00+00')
+        ) t(article_id, published_week, is_fashion, news_type, published_at_utc)""")
+        con.execute("""create table marts.fct_article_tags as select * from (values
+            ('a1', date '2026-12-07', true,  'colour', 'black', 'Black'),
+            ('a1', date '2026-12-07', true,  'colour', 'black', 'black'),
+            ('a2', date '2026-12-07', true,  'colour', 'black', 'black'),
+            ('a3', date '2026-12-07', true,  'colour', 'red',   'red'),
+            ('a4', date '2026-12-07', false, 'colour', 'white', 'white'),
+            ('a1', date '2026-12-07', true,  'material', 'leather', 'leather')
+        ) t(article_id, published_week, is_fashion, tag_type, tag_key, tag_value)""")
+        # 12 brands with one article each, plus nike with two: the tie at the cut-off.
+        rows = ", ".join(f"('2026-12-07', 'b{i:02d}', 'Brand {i:02d}', 'launch', 1)" for i in range(12))
+        con.execute(f"""create table marts.weekly_brand_summary as select
+            published_week::date as published_week, brand_key, brand, news_type, article_count
+            from (values ('2026-12-07', 'nike', 'Nike', 'launch', 1),
+                         ('2026-12-07', 'nike', 'Nike', 'business', 1), {rows})
+            t(published_week, brand_key, brand, news_type, article_count)""")
+    monkeypatch.setattr(api.settings, "db_path", db_path)
+    monkeypatch.setattr(api.settings, "api_key", None)
+    return TestClient(api.app)
+
+
+def test_trends_defaults_to_latest_week_and_counts_articles_not_mentions(trends_client):
+    d = trends_client.get("/api/trends").json()
+    assert d["week"] == "2026-12-07"
+    assert d["fashion_articles"] == 3                       # a4 is not fashion
+    assert [w["week"] for w in d["weeks"]] == ["2026-12-07", "2026-11-30"]
+    colours = {c["key"]: c["articles"] for c in d["colours"]["items"]}
+    assert colours == {"black": 2, "red": 1}                # a1's double 'black' counts once; white is not fashion
+    assert d["colours"]["distinct"] == 2
+    assert {t["key"]: t["articles"] for t in d["news_types"]} == {"launch": 2, "business": 1}
+
+
+def test_trends_brands_sum_news_types_and_keep_ties_up_to_the_cap(trends_client):
+    brands = trends_client.get("/api/trends").json()["brands"]
+    assert brands["items"][0] == {"key": "nike", "label": "Nike", "articles": 2}
+    # 12 brands tie in second place: all are in the top 10 by rank, capped at TREND_MAX rows.
+    assert len(brands["items"]) == min(13, api.TREND_MAX)
+    assert brands["distinct"] == 13
+
+
+def test_trends_other_week_and_unknown_week(trends_client):
+    old = trends_client.get("/api/trends", params={"week": "2026-11-30"}).json()
+    assert old["fashion_articles"] == 1 and old["colours"]["items"] == []
+    assert trends_client.get("/api/trends", params={"week": "2026-01-05"}).status_code == 404
+    assert trends_client.get("/api/trends", params={"week": "not-a-date"}).status_code == 422

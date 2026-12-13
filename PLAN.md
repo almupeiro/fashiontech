@@ -18,7 +18,7 @@ Five pieces in a line. If a later piece fails, the earlier ones still work on th
 2. **Tagging (LLM):** for each article not tagged yet, the model returns JSON validated with Pydantic: brands, news type, garments, colours, materials, region and a one-line summary.
 3. **Models (dbt):** staging views (`stg_articles`, `stg_article_tags`) prepare the raw tables; `fct_articles` has one row per tagged article, `fct_article_tags` one row per article and tag, and `weekly_brand_summary` counts fashion articles by week, brand and type.
 4. **Agent (LangGraph):** two tools, `query_warehouse` (read-only SQL over the dbt models) and `search_articles` (search over the article texts). It answers questions and drafts the brief.
-5. **Interface and operations:** a Streamlit app to ask questions and read the brief. A `runs` table stores the date, tokens, cost and errors of each run.
+5. **Interface and operations:** an HTTP API (FastAPI) and a web page that is one client of it: a weekly dashboard, questions with live agent steps, the brief, search and costs. A `runs` table stores the date, tokens, cost and errors of each run.
 
 ## Stack
 
@@ -32,7 +32,7 @@ Five pieces in a line. If a later piece fails, the earlier ones still work on th
 | Validation | Pydantic v2 | The schema validates the LLM output and its field descriptions guide the model |
 | Agent | `langgraph` + a LangChain chat model for the same API | Explicit graph with tool calls |
 | Text search | DuckDB full-text search; embeddings only if time allows | Fewer dependencies |
-| Interface | Streamlit | Quick to build |
+| Interface | FastAPI + plain HTML/CSS/JS page | Other systems (Slack, internal tools) can call the same API; OpenAPI docs for free |
 | Tests | `pytest` | Checks the schema and helpers without calling the LLM |
 
 ## Repository layout
@@ -68,7 +68,7 @@ fashion-brief/
 │   └── weekly.py        # CLI: python -m brief.weekly -> briefs/<week>.md
 ├── briefs/              # generated weekly briefs (Markdown)
 ├── ops/runs.py          # ops.runs table: track_run() and python -m ops.runs
-├── app/                 # Streamlit interface
+├── app/                 # FastAPI service (api.py) and the web page (static/)
 ├── evals/
 │   ├── checks.py           # numbers next to names, links (no invented ones, recall)
 │   ├── agent_questions.py  # agent eval: truth computed with SQL at run time
@@ -141,7 +141,11 @@ Quality check: 30 articles are labelled by hand in `evals/`, and the model's tag
   - [x] `ops.runs`: every LLM run (tag, agent question, eval, brief) with status, tokens, cache hits, cost and errors, recorded even when the run fails.
   - [x] `search_articles`: BM25 index built by dbt, words passed as a bound parameter, same locked-down connection. Eval: 5/5.
   - [x] Weekly brief as a fixed pipeline (SQL + one LLM call). The model cites references like `[A12]`, code inserts the links and totals, a validator enforces structure and citations. About 2 US cents per brief.
-- [ ] Streamlit app, evaluation on the 30 labelled articles, and a README with an architecture diagram.
+- [ ] API, web page, evaluation on the 30 labelled articles, and a README with an architecture diagram.
+  - [x] FastAPI service: ask (with streaming), search, briefs, trends, runs; process-wide DuckDB lock
+  - [x] Web page: weekly dashboard with charts and licensed mood photos, ask, brief, search, costs
+  - [ ] Tagging evaluation on 30 hand-labelled articles
+  - [ ] README with architecture diagram
 
 ## Changes from the original plan
 
@@ -162,13 +166,15 @@ Quality check: 30 articles are labelled by hand in `evals/`, and the model's tag
 | The agent drafts the brief | Fixed pipeline: SQL gathers the week, one LLM call writes it | Same steps every week: reproducible, cheaper, and every link can be checked. The agent stays for open questions |
 | Brief with links written by the model | The model cites `[A12]`; code inserts links and totals; validator enforces sections and citations | Invented links become impossible by construction; rules in code are kept, rules only in the prompt were not |
 | `stg_articles` cleans the summaries | Summaries kept as they are | Photo captions ("Credits: ...") have no delimiter, so a regex would cut real sentences. `summary_en` from the LLM is the clean text |
+| Streamlit app | FastAPI service + a plain HTML/CSS/JS page that only calls the API | Other systems can integrate through the same API; validated contracts, OpenAPI docs, streaming; the page has no business logic |
+| Trend charts over time | "This week" rankings (brands, colours, materials, garments, news types) | Only two weeks of data, one partial: a trend line would mislead. Week-over-week comes when there are 3-4 full weeks |
 
 ## If time runs short
 
 Cut in this order:
 
 1. Embeddings: DuckDB full-text search is enough.
-2. Streamlit: a notebook or the terminal works for a demo.
+2. The web page: the API with its /docs page, or the terminal, works for a demo.
 3. The `search_articles` tool: the agent can work with SQL only.
 4. dbt: as a last resort, a SQL view in DuckDB.
 

@@ -942,3 +942,107 @@ python -m ops.runs                        # ver los boletines (también el falli
 - **Grounding con referencias:** el modelo trabaja con identificadores de fuentes, y el código resuelve esos identificadores a datos reales. Es lo que hacen los sistemas de citas en RAG.
 - **Validar y reintentar con el error (*self-correction*):** se le enseña al modelo qué falla en su salida. Funciona con la estructura (secciones, referencias) y mucho peor con contar.
 - **Restricción en el prompt frente a restricción en el código:** lo que solo se pide puede incumplirse sin que nadie lo vea; lo que se comprueba, no.
+
+## Hito 6: API, página web, evaluación del etiquetado y README
+
+### Decisión: una API con FastAPI en vez de Streamlit
+
+El plan original decía "una app de Streamlit para hacer preguntas y leer el boletín". Se cambia por **una API HTTP (FastAPI) y una página web sencilla que es solo un cliente de esa API**.
+
+**Por qué:**
+
+- **El sistema tiene que poder usarlo otro sistema, no solo una persona.** Con Streamlit, la lógica y la interfaz van juntas en un script y nadie más puede llamar al agente. Con una API, el agente, la búsqueda, el boletín y los costes son endpoints con un contrato claro (entradas y salidas validadas con Pydantic). Cualquier cliente puede usarlos:
+  - la página web de este proyecto;
+  - un bot de Slack o Teams que publique el boletín cada lunes;
+  - un sistema interno (PIM, herramienta de merchandising) que llame a `/api/ask`;
+  - un cron que llame a `POST /api/briefs`.
+- **Añadir un canal no toca el núcleo.** Para mandar el boletín a Slack basta un cliente más que llame a la API. El agente, el boletín y las validaciones no cambian. Es separar responsabilidades: el núcleo hace el trabajo, y la API es la frontera por la que se integran los demás.
+- **Documentación y pruebas gratis.** FastAPI genera `/docs` (OpenAPI) a partir del código y de los modelos de Pydantic. Ahí cualquiera ve qué recibe y qué devuelve cada endpoint y puede probarlo sin leer el código.
+- **Es lo que se valora en un puesto de integraciones:** diseñar contratos, validar entradas, gestionar errores (códigos HTTP), autenticación, streaming y concurrencia.
+- **Por qué no las alternativas:**
+  - **Streamlit, Gradio o NiceGUI:** son buenos para prototipos de datos, pero mezclan interfaz y lógica, y no dejan nada que otro sistema pueda usar.
+  - **React:** sería una interfaz más vistosa, pero exige Node y mucho código de frontend que no aporta al objetivo del proyecto. Una página con HTML, CSS y JavaScript sin frameworks basta para enseñar la API.
+
+### Paso 1: la API
+
+**Qué:**
+
+| Endpoint | Qué hace | ¿Llama al LLM? |
+| --- | --- | --- |
+| `GET /api/health` | ¿Está viva? Última semana con datos, artículos, última ingesta. Sin clave | No |
+| `POST /api/ask` | Pregunta al agente y espera la respuesta completa | Sí, unos $0.001-0.01 |
+| `POST /api/ask/stream` | Lo mismo, pero envía los pasos del agente según ocurren (Server-Sent Events) | Sí |
+| `GET /api/search?q=` | Búsqueda BM25 | No |
+| `GET /api/briefs`, `GET /api/briefs/{semana}` | Lista de boletines y un boletín en Markdown | No |
+| `POST /api/briefs` | Genera el boletín de una semana | Sí, unos $0.02 |
+| `GET /api/runs` | Últimas ejecuciones y totales de `ops.runs` | No |
+
+Ficheros:
+
+- `app/api.py`: la API.
+- `app/__main__.py`: `python -m app` arranca el servidor en `127.0.0.1:8000`.
+- `tests/test_api.py`: 9 tests.
+
+**Cambios en el código existente, para que la API lo reutilice en vez de copiarlo:**
+
+- `agent/runner.py`: `iter_agent()` es un generador que emite eventos (`tool_call`, `tool_result`, `answer`, `done`). `run_agent()` (CLI y evaluación) lo consume entero; el streaming los reenvía al navegador.
+- `agent/search.py`: `search_rows()` devuelve filas (para la API en JSON), y `search_articles()` las formatea como texto para el agente.
+- `brief/weekly.py`: `generate_brief()` es una función que lanza `BriefError` con un tipo (`no_data`, `unreachable`, `invalid`). La API traduce cada tipo a un código HTTP (404, 502, 422). El comando de terminal es ahora un envoltorio pequeño.
+
+**Por qué:**
+
+- **Streaming con Server-Sent Events (SSE).** Una pregunta tarda entre 3 y 10 segundos. Enseñar "buscando…" y "ejecutando SQL…" según ocurre hace que la espera se entienda, y deja ver lo que hace el agente. SSE es más sencillo que WebSockets: el servidor envía y el navegador escucha, que es justo lo que hace falta.
+- **Validación en la entrada:** pregunta de entre 1 y 500 caracteres, búsqueda de hasta 200, `limit` entre 1 y 50, semana con formato de fecha. Una petición mala recibe un 422 **antes** de llamar al LLM, así que no cuesta nada. Un test lo comprueba sustituyendo el LLM por una función que falla si alguien la llama.
+- **Errores del proveedor → 502** con un mensaje claro: clave rechazada, sin conexión o error del proveedor. Nunca se devuelve el traceback.
+- **Clave de API opcional (`APP_API_KEY`).** Sin ella, la API queda abierta, que es lo cómodo en local. Con ella, todo menos `/health` exige la cabecera `X-API-Key`.
+  - Importa porque `/ask` y `POST /briefs` **gastan dinero**: una API abierta en una red es una tarjeta de crédito abierta.
+  - La clave se compara con `secrets.compare_digest`, que tarda lo mismo acierte o falle, para no dar pistas por tiempos de respuesta.
+- **Solo escucha en `127.0.0.1`,** así que no es accesible desde otras máquinas de la red.
+- **Cada petición registra su ejecución en `ops.runs`** con `source: api` o `api-stream`. Si el navegador se cierra a mitad de un streaming, se registra como `interrupted` ("client disconnected").
+
+**Problema encontrado antes de que ocurriera: conexiones a DuckDB en paralelo.**
+
+- Una API atiende varias peticiones a la vez, en hilos distintos.
+- Lo comprobé con un script: DuckDB **no deja abrir el mismo fichero dos veces en un mismo proceso con configuraciones distintas a la vez**. Las combinaciones solo lectura + búsqueda y solo lectura + escritura daban error; solo lectura + solo lectura iba bien.
+- Nuestro código abre el fichero de tres formas: solo lectura sin acceso externo (SQL del agente), solo lectura con la extensión de búsqueda, y escritura (`ops.runs`).
+- En la terminal nunca coinciden. En la API, una pregunta y una búsqueda simultáneas habrían fallado de vez en cuando, que es el peor tipo de fallo porque es difícil de reproducir.
+- **Solución:** `ops/db.py` define un cerrojo (`DB_LOCK`) que se toma al abrir cualquier conexión. Cada conexión dura milisegundos y las llamadas al LLM, que son lo lento, quedan fuera del cerrojo.
+- **En producción** la solución sería un almacén que admita varios escritores (Postgres, o un warehouse como BigQuery o Snowflake) en vez de un fichero DuckDB.
+
+**Prueba real (servidor arrancado y llamadas desde fuera):**
+
+- `/api/health` → 231 artículos, última semana 2026-12-07.
+- `/docs` → 200.
+- `/api/search?q=store opening` → Sunspel, Hatstore, Pacsun.
+- `POST /api/ask` "Which materials were mentioned most in the latest week?" → leather 10, denim 5, cotton 4…, $0.0017.
+- `POST /api/ask/stream` con `curl` → llegan los eventos `tool_call` (SEARCH "AI artificial intelligence"), `tool_result`, `answer` y `done`, en ese orden.
+
+**Otros cambios:**
+
+- `requirements.txt`: fuera `streamlit` y `pandas` (ningún fichero los usaba), dentro `fastapi` y `uvicorn`.
+- `.env.example`: nueva variable `APP_API_KEY`, opcional.
+
+**Cómo probarlo:**
+
+```powershell
+pip install -r requirements.txt
+python -m pytest -q              # 79 tests
+python -m app                    # deja esta terminal abierta
+```
+
+Y en el navegador:
+
+- http://127.0.0.1:8000/docs: documentación interactiva. Prueba `GET /api/search` ("Try it out") y `POST /api/ask`.
+- http://127.0.0.1:8000/api/health
+
+**Conceptos:**
+
+- **API REST:** recursos (boletines, ejecuciones) a los que se accede con métodos HTTP: `GET` para leer y `POST` para crear o ejecutar.
+- **OpenAPI:** una descripción estándar de una API, de la que salen la documentación y los clientes automáticos.
+- **Server-Sent Events:** una conexión HTTP que el servidor mantiene abierta para ir enviando eventos.
+- **Códigos HTTP:** 200 bien, 201 creado, 401 sin autorización, 404 no existe, 422 entrada no válida, 502 falló un servicio del que dependemos, 503 no disponible.
+- **Condición de carrera:** un fallo que solo ocurre cuando dos cosas pasan a la vez, en un orden concreto. Un cerrojo (*lock*) lo evita haciendo que esperen su turno.
+
+**Sobre la clave de API:** está implementada pero desactivada (`APP_API_KEY` vacío), porque la API solo escucha en el propio ordenador. **Mejora para producción:** si se despliega en un servidor, activar la clave (o un login de verdad con OAuth/SSO de la empresa), servir solo por HTTPS y poner un límite de peticiones por minuto en `/ask` y `POST /briefs`, que son los que gastan.
+
+**`/docs` frente a la página web:** `/docs` es la vista de quien integra otro sistema (qué recibe y qué devuelve cada endpoint). La página web del paso 2 es la vista de quien lee el boletín y hace preguntas. Las dos usan la misma API.

@@ -1,5 +1,6 @@
 """System prompt for the agent: what the tables mean, plus the columns read live from DuckDB."""
 from agent.warehouse import connect_read_only
+from ops.db import DB_LOCK
 
 # What the column names alone do not say. Written by hand, kept short.
 TABLE_NOTES = """\
@@ -41,7 +42,7 @@ Rules:
 
 def describe_marts(db_path: str) -> str:
     """Column names and types of every table in the marts schema, read from DuckDB."""
-    with connect_read_only(db_path) as con:
+    with DB_LOCK, connect_read_only(db_path) as con:
         rows = con.sql(
             """
             select table_name, column_name, data_type
@@ -58,7 +59,7 @@ def describe_marts(db_path: str) -> str:
 
 
 def data_coverage(db_path: str) -> str:
-    with connect_read_only(db_path) as con:
+    with DB_LOCK, connect_read_only(db_path) as con:
         first, latest, n = con.sql(
             "select min(published_week), max(published_week), count(*) from marts.fct_articles"
         ).fetchall()[0]

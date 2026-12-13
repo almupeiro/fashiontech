@@ -10,7 +10,8 @@ then external access is turned off and the configuration is locked so it cannot 
 """
 import duckdb
 
-from agent.warehouse import MAX_CELL_CHARS, format_result
+from agent.warehouse import format_result
+from ops.db import DB_LOCK
 
 MAX_RESULTS = 10
 MAX_QUERY_CHARS = 200
@@ -40,19 +41,31 @@ def connect_for_search(db_path: str) -> duckdb.DuckDBPyConnection:
     return con
 
 
-def search_articles(query: str, db_path: str, only_fashion: bool = True,
-                    max_results: int = MAX_RESULTS) -> str:
-    """Return the best-matching articles as a pipe-separated table, or a message."""
+class SearchRejected(ValueError):
+    """The search text is empty or too long."""
+
+
+def search_rows(query: str, db_path: str, only_fashion: bool = True,
+                max_results: int = MAX_RESULTS) -> tuple[list[str], list[tuple]]:
+    """(columns, rows) of the best-matching articles. Raises SearchRejected or duckdb.Error."""
     query = (query or "").strip()
     if not query:
-        return "Search rejected: the search text is empty."
+        raise SearchRejected("the search text is empty.")
     if len(query) > MAX_QUERY_CHARS:
-        return f"Search rejected: use at most {MAX_QUERY_CHARS} characters of keywords."
+        raise SearchRejected(f"use at most {MAX_QUERY_CHARS} characters of keywords.")
+    with DB_LOCK, connect_for_search(db_path) as con:
+        relation = con.execute(SEARCH_SQL, [query, only_fashion, max_results])
+        columns = [d[0] for d in relation.description]
+        return columns, relation.fetchall()
+
+
+def search_articles(query: str, db_path: str, only_fashion: bool = True,
+                    max_results: int = MAX_RESULTS) -> str:
+    """For the agent: the best-matching articles as a pipe-separated table, or a message."""
     try:
-        with connect_for_search(db_path) as con:
-            relation = con.execute(SEARCH_SQL, [query, only_fashion, max_results])
-            columns = [d[0] for d in relation.description]
-            rows = relation.fetchall()
+        columns, rows = search_rows(query, db_path, only_fashion, max_results)
+    except SearchRejected as e:
+        return f"Search rejected: {e}"
     except duckdb.Error as e:
         return f"Search error: {e}"
     if not rows:

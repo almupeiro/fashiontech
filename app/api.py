@@ -1,0 +1,290 @@
+"""HTTP API for Fashion Brief. The web page in app/static is just one client of it.
+
+    python -m app            # http://127.0.0.1:8000  (page)  and  /docs  (interactive API docs)
+
+Endpoints (all under /api):
+    GET  /health              is the API up, how fresh is the data
+    POST /ask                 ask the agent, get the whole answer
+    POST /ask/stream          ask the agent, get its steps as Server-Sent Events
+    GET  /search?q=...        BM25 search over the articles
+    GET  /briefs              weeks with a brief
+    GET  /briefs/{week}       one brief (Markdown)
+    POST /briefs              write the brief for a week (calls the LLM)
+    GET  /runs                latest runs and totals from ops.runs
+
+If APP_API_KEY is set in .env, every endpoint except /health needs the header X-API-Key.
+"""
+import json
+import os
+import secrets
+from collections.abc import Iterator
+from dataclasses import asdict
+from datetime import date, datetime
+from pathlib import Path
+
+import duckdb
+import openai
+from dotenv import load_dotenv
+from fastapi import Depends, FastAPI, Header, HTTPException, Query
+from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from agent.graph import build_graph
+from agent.runner import iter_agent
+from agent.search import MAX_QUERY_CHARS, SearchRejected, search_rows
+from agent.warehouse import connect_read_only, db_path_from_env
+from brief.weekly import BRIEFS_DIR, BriefError, generate_brief
+from ops.db import DB_LOCK
+from ops.runs import track_run
+
+STATIC_DIR = Path(__file__).parent / "static"
+MAX_QUESTION_CHARS = 500
+
+
+class Settings:
+    """Read once at startup; tests replace these attributes."""
+
+    def __init__(self) -> None:
+        load_dotenv()
+        self.db_path = db_path_from_env()
+        self.briefs_dir = BRIEFS_DIR
+        self.api_key = os.getenv("APP_API_KEY") or None
+
+
+settings = Settings()
+
+app = FastAPI(
+    title="Fashion Brief API",
+    description="Ask questions about fashion news, search articles, read and write the weekly "
+                "brief, and see the cost of every LLM run.",
+    version="0.1.0",
+)
+
+
+def require_api_key(x_api_key: str | None = Header(default=None)) -> None:
+    """No key configured: open (local use). Key configured: the header must match."""
+    if settings.api_key is None:
+        return
+    if x_api_key is None or not secrets.compare_digest(x_api_key, settings.api_key):
+        raise HTTPException(status_code=401, detail="Missing or wrong X-API-Key header.")
+
+
+protected = [Depends(require_api_key)]
+
+
+# --- Models ------------------------------------------------------------------------------
+
+class AskRequest(BaseModel):
+    question: str = Field(min_length=1, max_length=MAX_QUESTION_CHARS,
+                          examples=["Which brands got the most coverage in the latest week?"])
+
+
+class AskResponse(BaseModel):
+    answer: str | None
+    tool_calls: list[str]
+    llm_calls: int
+    prompt_tokens: int
+    cached_tokens: int
+    completion_tokens: int
+    cost_usd: float | None
+    stopped_at_limit: bool
+
+
+class BriefRequest(BaseModel):
+    week: date | None = Field(default=None, description="Monday of the week; latest week if empty")
+
+
+class BriefInfo(BaseModel):
+    week: date
+    markdown: str
+
+
+class BriefCreated(BaseModel):
+    week: date
+    attempts: int
+    words: int
+    articles_cited: int
+    llm_calls: int
+    cost_usd: float
+
+
+# --- Helpers -------------------------------------------------------------------------------
+
+def read_rows(sql: str, params: list | None = None) -> list[dict]:
+    with DB_LOCK, connect_read_only(settings.db_path) as con:
+        relation = con.execute(sql, params or [])
+        columns = [d[0] for d in relation.description]
+        return [dict(zip(columns, row)) for row in relation.fetchall()]
+
+
+def provider_error(e: openai.APIError) -> HTTPException:
+    if isinstance(e, openai.AuthenticationError):
+        return HTTPException(502, "The LLM provider rejected the API key (LLM_API_KEY in .env).")
+    if isinstance(e, openai.APIConnectionError):
+        return HTTPException(502, "Could not reach the LLM provider (network or DNS problem).")
+    return HTTPException(502, f"The LLM provider returned an error: {type(e).__name__}.")
+
+
+def sse(event: str, data) -> str:
+    """One Server-Sent Event."""
+    return f"event: {event}\ndata: {json.dumps(data, default=str, ensure_ascii=False)}\n\n"
+
+
+# --- Endpoints -----------------------------------------------------------------------------
+
+@app.get("/api/health", tags=["ops"])
+def health() -> dict:
+    """Is the API up, and how fresh is the data? No API key needed."""
+    try:
+        [row] = read_rows("""
+            select max(published_week) as latest_week, count(*) as tagged_articles,
+                   (select max(last_seen_at) from raw.articles) as last_ingest
+            from marts.fct_articles
+        """)
+    except duckdb.Error as e:
+        raise HTTPException(503, f"Database not ready: {e}")
+    return {"status": "ok", **row}
+
+
+@app.post("/api/ask", tags=["agent"], response_model=AskResponse, dependencies=protected)
+def ask(body: AskRequest) -> AskResponse:
+    """Ask the agent and wait for the whole answer. Calls the LLM: costs about $0.001-0.01."""
+    graph, model = build_graph(settings.db_path)
+    result = None
+    with track_run("agent_question", settings.db_path, model=model,
+                   details={"question": body.question, "source": "api"}) as run:
+        try:
+            for event in iter_agent(graph, model, body.question):
+                if event["type"] == "done":
+                    result = event["result"]
+        except openai.APIError as e:
+            raise provider_error(e) from e
+        _record_agent_usage(run, result)
+    return AskResponse(
+        answer=result.answer, tool_calls=result.queries, llm_calls=result.llm_calls,
+        prompt_tokens=result.prompt_tokens, cached_tokens=result.cached_tokens,
+        completion_tokens=result.completion_tokens, cost_usd=result.cost_usd,
+        stopped_at_limit=result.stopped_at_limit,
+    )
+
+
+@app.post("/api/ask/stream", tags=["agent"], dependencies=protected,
+          response_class=StreamingResponse)
+def ask_stream(body: AskRequest) -> StreamingResponse:
+    """Ask the agent and receive its steps as they happen (Server-Sent Events):
+    tool_call, tool_result, answer, stopped, error and finally done (tokens and cost)."""
+    graph, model = build_graph(settings.db_path)
+
+    def events() -> Iterator[str]:
+        with track_run("agent_question", settings.db_path, model=model,
+                       details={"question": body.question, "source": "api-stream"}) as run:
+            result = None
+            try:
+                for event in iter_agent(graph, model, body.question):
+                    if event["type"] == "done":
+                        result = event["result"]
+                    else:
+                        yield sse(event["type"], {k: v for k, v in event.items() if k != "type"})
+            except openai.APIError as e:
+                run.status = "error"
+                run.details["error"] = provider_error(e).detail
+                yield sse("error", {"detail": provider_error(e).detail})
+                return
+            _record_agent_usage(run, result)
+            yield sse("done", {k: v for k, v in asdict(result).items() if k != "answer"})
+
+    # The generator runs in a worker thread; the agent's blocking calls do not block the server.
+    return StreamingResponse(events(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache"})
+
+
+def _record_agent_usage(run, result) -> None:
+    run.add_usage(result.prompt_tokens, result.cached_tokens, result.completion_tokens,
+                  result.cost_usd, calls=result.llm_calls)
+    run.details.update(queries=result.queries, answered=result.answer is not None,
+                       stopped_at_limit=result.stopped_at_limit)
+    if result.stopped_at_limit:
+        run.status = "partial"
+
+
+@app.get("/api/search", tags=["search"], dependencies=protected)
+def search(q: str = Query(min_length=1, max_length=MAX_QUERY_CHARS, description="Keywords"),
+           only_fashion: bool = True, limit: int = Query(default=10, ge=1, le=50)) -> list[dict]:
+    """BM25 keyword search over article titles and summaries. No LLM, no cost."""
+    try:
+        columns, rows = search_rows(q, settings.db_path, only_fashion, limit)
+    except SearchRejected as e:
+        raise HTTPException(422, str(e))
+    except duckdb.Error as e:
+        raise HTTPException(503, f"Search index not ready (run dbt build): {e}")
+    return [dict(zip(columns, row)) for row in rows]
+
+
+@app.get("/api/briefs", tags=["brief"], dependencies=protected)
+def list_briefs() -> list[date]:
+    """Weeks (Mondays) that have a brief, newest first."""
+    weeks = []
+    for path in settings.briefs_dir.glob("*.md"):
+        try:
+            weeks.append(date.fromisoformat(path.stem))
+        except ValueError:
+            continue
+    return sorted(weeks, reverse=True)
+
+
+@app.get("/api/briefs/{week}", tags=["brief"], response_model=BriefInfo, dependencies=protected)
+def get_brief(week: date) -> BriefInfo:
+    """One brief as Markdown."""
+    path = settings.briefs_dir / f"{week}.md"
+    if not path.is_file():
+        raise HTTPException(404, f"No brief for the week of {week}.")
+    return BriefInfo(week=week, markdown=path.read_text(encoding="utf-8"))
+
+
+@app.post("/api/briefs", tags=["brief"], response_model=BriefCreated, status_code=201,
+          dependencies=protected)
+def create_brief(body: BriefRequest) -> BriefCreated:
+    """Write the brief for a week (latest if empty). Calls the LLM: about $0.02, 10-25 s."""
+    try:
+        r = generate_brief(settings.db_path, body.week, settings.briefs_dir, log=lambda _: None)
+    except BriefError as e:
+        status = {"no_data": 404, "unreachable": 502, "invalid": 422}.get(e.kind, 500)
+        raise HTTPException(status, str(e))
+    except openai.APIError as e:
+        raise provider_error(e) from e
+    return BriefCreated(week=r.week, attempts=r.attempts, words=r.words,
+                        articles_cited=r.articles_cited, llm_calls=r.llm_calls, cost_usd=r.cost_usd)
+
+
+@app.get("/api/runs", tags=["ops"], dependencies=protected)
+def runs(limit: int = Query(default=20, ge=1, le=200)) -> dict:
+    """Latest runs and totals by type, from ops.runs."""
+    exists = read_rows("select count(*) as n from information_schema.tables "
+                       "where table_schema = 'ops' and table_name = 'runs'")[0]["n"]
+    if not exists:
+        return {"runs": [], "totals": []}
+    latest = read_rows("""
+        select run_id, run_type, status, started_at, round(duration_s, 1) as duration_s, model,
+               llm_calls, prompt_tokens, cached_tokens, completion_tokens, cost_usd, error,
+               json_extract_string(details, '$.question') as question
+        from ops.runs order by started_at desc limit ?
+    """, [limit])
+    totals = read_rows("""
+        select run_type, count(*) as runs, count(*) filter (where status <> 'ok') as not_ok,
+               sum(llm_calls) as llm_calls, sum(cost_usd) as cost_usd,
+               round(100 * sum(cached_tokens) / nullif(sum(prompt_tokens), 0)) as cache_pct
+        from ops.runs group by run_type order by run_type
+    """)
+    return {"runs": latest, "totals": totals}
+
+
+# --- Web page ------------------------------------------------------------------------------
+
+if STATIC_DIR.is_dir():
+    app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+
+@app.get("/", include_in_schema=False)
+def index() -> FileResponse:
+    return FileResponse(STATIC_DIR / "index.html")

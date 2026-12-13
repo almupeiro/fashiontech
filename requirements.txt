@@ -13,9 +13,9 @@ langgraph
 langchain-openai
 pydantic
 
-# Interfaz y utilidades
-streamlit
-pandas
+# API, interfaz y utilidades
+fastapi
+uvicorn
 python-dotenv
 
 # Desarrollo (opcional)

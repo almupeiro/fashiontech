@@ -1,7 +1,11 @@
-"""Run the agent on one question and collect what it did: SQL, answer, tokens, cost.
+"""Run the agent on one question and collect what it did: tool calls, answer, tokens, cost.
 
-Used by the terminal command (agent/ask.py) and by the evaluation (evals/agent_questions.py).
+Two ways to use it:
+- iter_agent(): a generator of events as they happen (tool call, tool result, answer, done).
+  The API streams these to the web page.
+- run_agent(): runs to the end and returns an AgentResult. Used by the CLI and the evaluation.
 """
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
@@ -38,7 +42,24 @@ def usage_of(message: AIMessage) -> tuple[int, int, int]:
     return prompt, cached or 0, completion
 
 
-def run_agent(graph, model: str, question: str, verbose: bool = False) -> AgentResult:
+def describe_call(call: dict) -> tuple[str, str]:
+    """('SQL' | 'SEARCH' | tool name, the text worth showing) for one tool call."""
+    if call["name"] == "query_warehouse":
+        return "SQL", call["args"].get("sql", "")
+    if call["name"] == "search_articles":
+        text = call["args"].get("keywords", "")
+        if call["args"].get("only_fashion") is False:
+            text += "  (including non-fashion)"
+        return "SEARCH", text
+    return call["name"], str(call["args"])
+
+
+def iter_agent(graph, model: str, question: str) -> Iterator[dict]:
+    """Yield events while the agent works; the last event is {"type": "done", "result": AgentResult}.
+
+    Event types: tool_call {label, text}, tool_result {preview, lines}, answer {text},
+    stopped {reason}, done {result}.
+    """
     result = AgentResult(question=question)
     try:
         # stream_mode="updates" yields what each node added, as soon as it finishes.
@@ -49,19 +70,19 @@ def run_agent(graph, model: str, question: str, verbose: bool = False) -> AgentR
         ):
             for output in update.values():
                 for message in output["messages"]:
-                    _record(result, message, verbose)
+                    yield from _events_for(result, message)
     except GraphRecursionError:
         result.stopped_at_limit = True
-        if verbose:
-            print(f"\nStopped: the agent hit the step limit ({RECURSION_LIMIT}) without answering.")
+        yield {"type": "stopped",
+               "reason": f"The agent hit the step limit ({RECURSION_LIMIT}) without answering."}
 
     result.cost_usd = estimate_cost_usd(
         model, result.prompt_tokens, result.cached_tokens, result.completion_tokens
     )
-    return result
+    yield {"type": "done", "result": result}
 
 
-def _record(result: AgentResult, message, verbose: bool) -> None:
+def _events_for(result: AgentResult, message) -> Iterator[dict]:
     if isinstance(message, AIMessage):
         prompt, cached, completion = usage_of(message)
         result.llm_calls += 1
@@ -69,22 +90,34 @@ def _record(result: AgentResult, message, verbose: bool) -> None:
         result.cached_tokens += cached
         result.completion_tokens += completion
         for call in message.tool_calls:
-            if call["name"] == "query_warehouse":
-                label, text = "SQL", call["args"].get("sql", "")
-            elif call["name"] == "search_articles":
-                label, text = "SEARCH", call["args"].get("keywords", "")
-                if call["args"].get("only_fashion") is False:
-                    text += "  (including non-fashion)"
-            else:
-                label, text = call["name"], str(call["args"])
+            label, text = describe_call(call)
             result.queries.append(f"[{label}] {text}")
-            if verbose:
-                print(f"\n[{label}] {text}")
+            yield {"type": "tool_call", "label": label, "text": text}
         if not message.tool_calls:
             result.answer = message.content
-    elif isinstance(message, ToolMessage) and verbose:
+            yield {"type": "answer", "text": message.content}
+    elif isinstance(message, ToolMessage):
         lines = str(message.content).splitlines()
-        preview = lines[:PREVIEW_LINES]
-        if len(lines) > PREVIEW_LINES:
-            preview.append(f"... ({len(lines) - PREVIEW_LINES} more lines)")
+        yield {"type": "tool_result", "preview": lines[:PREVIEW_LINES], "lines": len(lines)}
+
+
+def run_agent(graph, model: str, question: str, verbose: bool = False) -> AgentResult:
+    result = None
+    for event in iter_agent(graph, model, question):
+        if event["type"] == "done":
+            result = event["result"]
+        elif verbose:
+            _print_event(event)
+    return result
+
+
+def _print_event(event: dict) -> None:
+    if event["type"] == "tool_call":
+        print(f"\n[{event['label']}] {event['text']}")
+    elif event["type"] == "tool_result":
+        preview = list(event["preview"])
+        if event["lines"] > len(preview):
+            preview.append(f"... ({event['lines'] - len(preview)} more lines)")
         print("\n".join("  " + line for line in preview))
+    elif event["type"] == "stopped":
+        print("\n" + event["reason"])

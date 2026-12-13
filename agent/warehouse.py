@@ -14,6 +14,8 @@ import os
 import duckdb
 from dotenv import load_dotenv
 
+from ops.db import DB_LOCK
+
 MAX_ROWS = 50          # rows returned to the model; more costs tokens and rarely helps
 MAX_CELL_CHARS = 300   # long summaries are cut so one row cannot flood the context
 
@@ -78,7 +80,7 @@ def run_query(sql: str, db_path: str, max_rows: int = MAX_ROWS) -> str:
     """Run one SELECT and return the result, or the error, as text."""
     try:
         check_sql(sql)
-        with connect_read_only(db_path) as con:
+        with DB_LOCK, connect_read_only(db_path) as con:
             relation = con.sql(sql)
             columns = relation.columns
             # One extra row tells us whether there are more. (DuckDB 2.0 relations have no

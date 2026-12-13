@@ -21,6 +21,8 @@ from datetime import datetime, timezone
 
 import duckdb
 
+from ops.db import DB_LOCK
+
 DDL = """
 create schema if not exists ops;
 create table if not exists ops.runs (
@@ -84,7 +86,7 @@ def save_run(db_path: str, run: Run, error: str | None) -> None:
         "details": json.dumps(run.details, default=str, ensure_ascii=False),
     }
     # A short write connection: DuckDB allows only one writing process at a time.
-    with duckdb.connect(db_path) as con:
+    with DB_LOCK, duckdb.connect(db_path) as con:
         con.execute(DDL)
         con.execute(
             f"insert into ops.runs ({', '.join(row)}) values ({', '.join('?' for _ in row)})",
@@ -100,6 +102,10 @@ def track_run(run_type: str, db_path: str, model: str | None = None, details: di
         yield run
     except KeyboardInterrupt:
         run.status, error = "interrupted", "KeyboardInterrupt"
+        raise
+    except GeneratorExit:
+        # A streaming response whose client went away (e.g. the browser tab was closed).
+        run.status, error = "interrupted", "client disconnected"
         raise
     except SystemExit as e:
         if e.code not in (None, 0):
@@ -119,7 +125,7 @@ def track_run(run_type: str, db_path: str, model: str | None = None, details: di
 def main() -> None:
     from agent.warehouse import connect_read_only, db_path_from_env
 
-    with connect_read_only(db_path_from_env()) as con:
+    with DB_LOCK, connect_read_only(db_path_from_env()) as con:
         exists = con.sql(
             "select count(*) from information_schema.tables "
             "where table_schema = 'ops' and table_name = 'runs'"

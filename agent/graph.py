@@ -14,6 +14,7 @@ from langchain_openai import ChatOpenAI
 from langgraph.graph import END, START, MessagesState, StateGraph
 
 from agent.prompt import build_system_prompt
+from agent.search import search_articles as search_articles_impl
 from agent.warehouse import run_query
 from tagging.llm import load_config
 
@@ -28,7 +29,15 @@ def make_tools(db_path: str) -> list:
         the result as a pipe-separated table (at most 50 rows), or the error message."""
         return run_query(sql, db_path)
 
-    return [query_warehouse]
+    @tool
+    def search_articles(keywords: str, only_fashion: bool = True) -> str:
+        """Full-text keyword search (BM25) over article titles and summaries. Use it for
+        topics that are not tag columns, e.g. 'sustainability', 'store opening', 'Paris
+        runway'. Returns up to 10 articles with score, week, source, title, link and summary.
+        Matching is by word, not meaning: try synonyms if nothing is found."""
+        return search_articles_impl(keywords, db_path, only_fashion=only_fashion)
+
+    return [query_warehouse, search_articles]
 
 
 def make_llm(config: dict) -> ChatOpenAI:

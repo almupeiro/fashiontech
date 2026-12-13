@@ -30,6 +30,12 @@ models:
                 to: ref('fct_articles')
                 field: article_id
 
+  - name: article_search
+    description: Searchable text per article (title, summary_en), with a BM25 index built in a post-hook.
+    columns:
+      - name: article_id
+        data_tests: [unique, not_null]
+
   - name: weekly_brand_summary
     description: One row per week, brand and news type, fashion articles only.
     columns:

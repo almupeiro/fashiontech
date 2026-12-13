@@ -69,10 +69,17 @@ def _record(result: AgentResult, message, verbose: bool) -> None:
         result.cached_tokens += cached
         result.completion_tokens += completion
         for call in message.tool_calls:
-            sql = call["args"].get("sql", str(call["args"]))
-            result.queries.append(sql)
+            if call["name"] == "query_warehouse":
+                label, text = "SQL", call["args"].get("sql", "")
+            elif call["name"] == "search_articles":
+                label, text = "SEARCH", call["args"].get("keywords", "")
+                if call["args"].get("only_fashion") is False:
+                    text += "  (including non-fashion)"
+            else:
+                label, text = call["name"], str(call["args"])
+            result.queries.append(f"[{label}] {text}")
             if verbose:
-                print(f"\n[SQL] {sql}")
+                print(f"\n[{label}] {text}")
         if not message.tool_calls:
             result.answer = message.content
     elif isinstance(message, ToolMessage) and verbose:

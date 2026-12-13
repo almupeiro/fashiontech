@@ -77,7 +77,20 @@ def case_nike_sources(con):
         lambda answer: check_pairs(answer, [("Nike", n)])
 
 
-CASES = [case_top_brands, case_collaborations, case_non_fashion_by_source, case_nike_sources]
+def case_ceo_articles(con):
+    """A topic that is not a tag column: needs search_articles (or a text filter in SQL)."""
+    expected = {r[0] for r in q(con, f"""
+        select link from marts.fct_articles
+        where is_fashion and published_week = {LATEST_WEEK}
+          and regexp_matches(title || ' ' || summary_en, '\\bCEO\\b', 'i')
+    """)}
+    known = {r[0] for r in q(con, "select link from marts.fct_articles")}
+    return "Which fashion articles from the latest week are about CEOs? Give the links.", \
+        lambda answer: check_links(answer, expected, known, min_recall=0.75)
+
+
+CASES = [case_top_brands, case_collaborations, case_non_fashion_by_source, case_nike_sources,
+         case_ceo_articles]
 
 
 def main() -> None:

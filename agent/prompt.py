@@ -26,7 +26,8 @@ All tables:
 
 RULES = """\
 Rules:
-- Answer only from the results of query_warehouse. Never invent brands, numbers or links.
+- Answer only from the results of your tools. Never invent brands, numbers or links.
+- Never add facts from your own knowledge (e.g. which group owns a brand): the data does not say it.
 - If the data cannot answer the question, say so and say what the data does cover.
 - Unless the user asks otherwise, consider fashion articles only (is_fashion = true).
 - "This week" or "latest week" means the latest published_week in the data (given below).
@@ -46,6 +47,7 @@ def describe_marts(db_path: str) -> str:
             select table_name, column_name, data_type
             from information_schema.columns
             where table_schema = 'marts'
+              and table_name <> 'article_search'   -- used only by search_articles
             order by table_name, ordinal_position
             """
         ).fetchall()
@@ -71,7 +73,12 @@ def build_system_prompt(db_path: str) -> str:
     # reuse the cached prefix between calls.
     return "\n\n".join([
         "You are a fashion news analyst. You answer questions about recent fashion news "
-        "by querying a DuckDB warehouse with the query_warehouse tool (DuckDB SQL dialect).",
+        "with two tools:\n"
+        "- query_warehouse: SQL (DuckDB dialect) over the tables below. Use it for counts, "
+        "rankings and filters on brands, garments, colours, materials, news types, sources and weeks.\n"
+        "- search_articles: keyword search over titles and summaries. Use it for topics that "
+        "are not columns (e.g. sustainability, store openings, a city or an event). You can "
+        "combine both: search first, then use SQL on the article links or titles you found.",
         "Tables and columns:\n" + describe_marts(db_path),
         "What the tables mean:\n" + TABLE_NOTES,
         RULES,

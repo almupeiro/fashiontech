@@ -800,3 +800,75 @@ python -m ops.runs                   # últimas ejecuciones y totales por tipo
 - **Observabilidad:** poder responder qué ha pasado, cuánto ha costado y qué ha fallado sin tener que reproducirlo.
 - **Gestor de contexto:** un objeto que ejecuta código al entrar y al salir de un bloque `with`, también cuando sale por una excepción.
 - **Salud frente a calidad:** "¿se ejecutó?" y "¿acertó?" son métricas distintas, con alertas distintas.
+
+### Paso 2: búsqueda `search_articles`
+
+**Qué:**
+
+| Fichero | Qué hace |
+| --- | --- |
+| `dbt/models/marts/article_search.sql` | Tabla con el texto que se puede buscar (título y `summary_en`). Su post-hook construye el índice BM25 |
+| `dbt/profiles.yml` | `extensions: [fts]`: dbt instala y carga la extensión de búsqueda |
+| `agent/search.py` | `search_articles()`: hasta 10 artículos con puntuación, semana, medio, título, enlace y resumen. `python -m agent.search "palabras"` muestra lo que verá el agente |
+| `agent/graph.py` | Segunda herramienta del agente, con un docstring que explica cuándo usarla |
+| `agent/prompt.py` | Explica las dos herramientas y cuándo usar cada una. Regla nueva: no añadir datos de conocimiento propio |
+| `agent/runner.py` | Registra qué herramienta se usó en cada paso (`[SQL]` o `[SEARCH]`) |
+| `tests/test_search.py` | 6 tests con un índice propio en una base de datos temporal |
+| `evals/agent_questions.py` | Pregunta 5: artículos sobre CEOs, un tema que no es una columna |
+
+**Por qué:**
+
+- **Para qué sirve una búsqueda si ya hay SQL:** las etiquetas solo cubren marcas, prendas, colores, materiales y tipo de noticia. "¿Qué se ha dicho de los CEOs?" o "¿hay noticias de sostenibilidad?" no tienen columna.
+- **BM25:** puntúa más alto los artículos que contienen las palabras buscadas, sobre todo si son palabras poco frecuentes en el resto de artículos y aparecen en textos cortos. Es el ranking clásico de los buscadores.
+- **El índice se construye en dbt (post-hook), no a mano.** Un índice de búsqueda no se actualiza solo cuando cambian los datos. Construyéndolo después de crear la tabla, cada `dbt build` lo deja al día.
+- **El modelo envía palabras, no SQL, y van como parámetro (`?`).** Lo que escriba el modelo nunca forma parte del SQL. Comprobado: buscar `x'); drop table marts.fct_articles; --` solo busca esas palabras.
+- **La conexión sigue igual de cerrada que en `query_warehouse`, pero en otro orden:**
+  1. Cargar la extensión `fts`. Con el acceso externo cortado, DuckDB no puede cargarla, porque cargar una extensión es leer un fichero.
+  2. Cortar el acceso externo.
+  3. `lock_configuration = true`, para que nada pueda volver a activarlo.
+  - Un test comprueba que, después, `read_text` y cualquier `SET` fallan.
+- **`only_fashion=True` por defecto,** igual que el resto del agente.
+- **El docstring de la herramienta avisa de que busca palabras, no significados,** para que el modelo pruebe sinónimos si no encuentra nada.
+- **La tabla `article_search` no aparece en la lista de columnas del prompt.** Duplica `fct_articles` y solo la usa la búsqueda: mostrarla haría el prompt más largo sin aportar nada.
+
+**Limitación encontrada al probarlo: BM25 busca palabras, no significados.**
+
+- Buscando "sustainability recycled" salen 2 artículos, pero no el de Miu Miu y Wrangler sobre vaqueros *upcycled*.
+- Para BM25, "recycled" y "upcycled" son palabras distintas.
+- Una búsqueda por embeddings (vectores de significado) sí los relacionaría. Es la mejora natural si hubiera más datos o más tiempo, y se puede combinar con BM25 (búsqueda híbrida).
+
+**Evaluación: 5 de 5, $0.019.**
+
+| # | Herramienta usada | Resultado |
+| --- | --- | --- |
+| 1 | SQL | PASS, y esta vez sin el comentario "LV es de LVMH" (efecto de la regla nueva, aunque una ejecución no lo demuestra) |
+| 2 | SQL | PASS: 33 de 33 enlaces |
+| 3 | SQL | PASS |
+| 4 | SQL | PASS |
+| 5 | SEARCH "CEO" | PASS: 4 de 4 enlaces y 0 inventados |
+
+**Sobre la pregunta 5:** también se podía responder con SQL y `ILIKE '%CEO%'`. No demuestra que la búsqueda sea imprescindible, pero sí que el agente elige la herramienta adecuada para un tema que no es una columna.
+
+**Cómo probarlo:**
+
+```powershell
+dbt build --project-dir dbt --profiles-dir dbt     # 37 de 37, incluido el índice
+python -m agent.search "sustainability recycled"
+python -m agent.ask "Are there any articles about store openings this week?"
+python -m pytest -q                                # 59 tests
+python -m evals.agent_questions                    # 5 preguntas, unos 2 céntimos
+```
+
+**Conceptos:**
+
+- **Búsqueda de texto completo (*full-text search*):** un índice que permite encontrar documentos por las palabras que contienen, sin leerlos todos.
+- **BM25:** fórmula de ranking que tiene en cuenta cuántas veces aparece una palabra, lo rara que es en el conjunto de documentos y la longitud del texto.
+- **Stemming:** reducir las palabras a su raíz ("recycled" → "recycl") para que coincidan sus variantes. No relaciona palabras distintas con significado parecido.
+- **Búsqueda semántica:** buscar por significado con embeddings. **Búsqueda híbrida:** combinar las dos.
+- **Consulta parametrizada:** pasar los valores aparte del texto SQL (`?`), para que nunca se interpreten como código. Es la defensa estándar contra la inyección SQL.
+
+**Prueba de la usuaria:** "Are there any articles about store openings this week?"
+
+- El agente pidió **dos búsquedas a la vez en una sola llamada** (`store opening` y `opens store`). Usó sinónimos, como le pide el docstring, y una herramienta puede recibir varias peticiones en paralelo en el mismo turno. Por eso fueron 2 llamadas al LLM y no 3.
+- Encontró 9 aperturas de la última semana. Dejó fuera la de Miista porque es de la semana anterior, y lo explicó.
+- Costó $0.0058, más que una pregunta normal: los resultados de búsqueda traen resúmenes y enlaces, así que son más tokens de entrada.

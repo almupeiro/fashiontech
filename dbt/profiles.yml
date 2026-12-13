@@ -8,3 +8,6 @@ fashion_brief:
       path: "{{ env_var('DUCKDB_PATH', 'data/fashion_brief.duckdb') }}"
       schema: analytics
       threads: 1
+      # Full-text search (BM25). dbt installs it on first use and loads it on every run.
+      extensions:
+        - fts

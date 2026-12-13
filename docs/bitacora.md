@@ -872,3 +872,73 @@ python -m evals.agent_questions                    # 5 preguntas, unos 2 céntim
 - El agente pidió **dos búsquedas a la vez en una sola llamada** (`store opening` y `opens store`). Usó sinónimos, como le pide el docstring, y una herramienta puede recibir varias peticiones en paralelo en el mismo turno. Por eso fueron 2 llamadas al LLM y no 3.
 - Encontró 9 aperturas de la última semana. Dejó fuera la de Miista porque es de la semana anterior, y lo explicó.
 - Costó $0.0058, más que una pregunta normal: los resultados de búsqueda traen resúmenes y enlaces, así que son más tokens de entrada.
+
+### Paso 3: el boletín semanal
+
+**Qué:**
+
+| Fichero | Qué hace |
+| --- | --- |
+| `brief/compose.py` | Todo menos la llamada al LLM: reunir los datos de la semana, construir el prompt, validar el borrador y renderizar el Markdown final. Son funciones puras, que se prueban sin la API |
+| `brief/weekly.py` | Comando: `python -m brief.weekly [--week AAAA-MM-DD] [--dry-run]`. Una llamada a `deepseek-v4-pro`, validación, un reintento y registro en `ops.runs` |
+| `tests/test_brief.py` | 11 tests de validación y renderizado |
+| `briefs/2026-12-07.md` | El primer boletín real |
+
+**Cómo funciona:**
+
+1. **Datos fijos (SQL):** todos los artículos de moda de la semana, ordenados por tipo; artículos por medio; top de marcas sin cortar empates; y las prendas, colores y materiales más mencionados.
+2. **Cada artículo lleva una referencia corta**, por ejemplo `[A12] (collaboration | Hypebeast | brands: Nike) Título. Resumen.`
+3. **El modelo escribe 4 secciones fijas** (Top stories, Collaborations and launches, Business and retail, What to watch) y cita las referencias, nunca los enlaces.
+4. **Validación del borrador:**
+   - están las 4 secciones;
+   - todas las referencias existen;
+   - no hay ninguna URL;
+   - cada viñeta cita al menos un artículo, y las de "What to watch" al menos dos;
+   - la longitud es razonable;
+   - el texto no se ha cortado por el límite de tokens.
+5. **Si falla la validación,** se le enseña al modelo su borrador y la lista de problemas, y se reintenta una vez. Si vuelve a fallar, **no se guarda nada**: el estado queda como `error` en `ops.runs`, con el borrador rechazado en `details`.
+6. **El código monta el fichero final:** título, totales, el borrador con las referencias convertidas en enlaces (`[A3, A17]` → `([FashionUnited](url), [WWD](url))`), la tabla de marcas y un pie que dice "Draft: review before sending", con el modelo, la fecha y el coste.
+
+**Por qué (además de la decisión de no usar el agente, explicada al principio del hito):**
+
+- **El modelo nunca escribe enlaces.** Cita `[A12]` y el código pone el enlace. Así, **un enlace inventado es imposible por construcción**, en vez de algo que hay que detectar después. Es más fuerte que la comprobación del hito 4, que solo podía decir si un enlace existía en la base de datos.
+- **Las cifras las pone el código.** Los totales y la tabla de marcas salen de SQL. El modelo puede equivocarse redactando, pero no en los números de la cabecera.
+- **Las reglas importantes se comprueban en el código, no solo se piden en el prompt.** El primer boletín válido tenía en "What to watch" una viñeta con un solo artículo, aunque el prompt pedía dos. El validador no lo miraba. Ahora sí, y el boletín siguiente tenía patrones de verdad (polarización del lujo, presión sobre el calzado, IA en las operaciones) en vez de una anécdota suelta.
+- **`temperature=0.3`:** un poco de variedad al redactar. Los hechos vienen de la entrada, así que no es arriesgado.
+- **Salida en inglés y en Markdown:** el equipo de una marca danesa trabaja en inglés, y el Markdown se lee igual en GitHub, en Streamlit o en un correo.
+
+**Problemas encontrados por el camino:**
+
+1. **Primer intento: rechazado dos veces por largo** (781 y 758 "palabras", con un límite de 600). Hubo dos causas:
+   - **Mi recuento estaba inflado:** contaba las referencias (`[A3,` `A17]`) como palabras. Ahora se quitan antes de contar. Un test lo detectó además: la referencia quitada dejaba el punto suelto y se contaba como palabra.
+   - **A los modelos se les da mal contar palabras.** "Recorta a 600" apenas funcionó en el reintento (de 781 a 758). Lo que sí controlan es la estructura: de 3 a 5 noticias destacadas, como mucho 6 viñetas por sección y una o dos frases por viñeta. Con eso salió a la primera, con 505 palabras.
+   - **Lo bueno:** la validación funcionó como debía. No se guardó un boletín que no cumplía, y el fallo quedó en `ops.runs` ($0.026, 2 llamadas).
+2. **La regla de "What to watch"** solo estaba en el prompt (explicado arriba).
+
+**Resultado:**
+
+| Ejecución | Resultado | Palabras | Artículos citados | Coste |
+| --- | --- | --- | --- | --- |
+| 1 | Rechazado tras reintentar (largo) | 781 → 758 | 36 | $0.0264 |
+| 2 | Válido | 505 | 31 | $0.0194 |
+| 3 (con la regla de "What to watch") | Válido | 464 | 31 | **$0.0039** (100 % de caché) |
+
+- **Caché:** la tercera ejecución tenía la misma entrada que la segunda, así que todo el prompt salió de caché y costó 5 veces menos. Lo normal es un boletín a la semana con datos nuevos, unos 2 céntimos.
+- **Lo mejor del boletín:** juntó los 3 artículos del vestido de Lady Di en una sola noticia y **señaló que los medios dan precios distintos** ($5.8M frente a $7.2M). Es justo lo que haría una persona.
+- **Lo que hay que revisar a mano:** las interpretaciones de "What to watch" ("Luxury is polarising"). Están apoyadas en artículos citados, pero son conclusiones del modelo. Por eso el pie dice "Draft: review before sending".
+
+**Cómo probarlo:**
+
+```powershell
+python -m pytest -q                       # 70 tests en verde
+python -m brief.weekly --dry-run          # ver el prompt exacto, sin llamar a la API
+python -m brief.weekly                    # generar briefs/<semana>.md (unos 2 céntimos)
+python -m ops.runs                        # ver los boletines (también el fallido)
+```
+
+**Conceptos:**
+
+- **Pipeline frente a agente:** un flujo fijo en el que el LLM es un paso más, frente a un bucle en el que el LLM decide los pasos.
+- **Grounding con referencias:** el modelo trabaja con identificadores de fuentes, y el código resuelve esos identificadores a datos reales. Es lo que hacen los sistemas de citas en RAG.
+- **Validar y reintentar con el error (*self-correction*):** se le enseña al modelo qué falla en su salida. Funciona con la estructura (secciones, referencias) y mucho peor con contar.
+- **Restricción en el prompt frente a restricción en el código:** lo que solo se pide puede incumplirse sin que nadie lo vea; lo que se comprueba, no.

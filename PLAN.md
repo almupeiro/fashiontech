@@ -60,8 +60,14 @@ fashion-brief/
 │   ├── warehouse.py     # query_warehouse: read-only, no file access, single SELECT
 │   ├── prompt.py        # system prompt: live column list + hand-written table notes
 │   ├── graph.py         # explicit LangGraph graph: model -> tools -> model
-│   ├── runner.py        # run one question, collect SQL, answer, tokens, cost
+│   ├── search.py        # search_articles: BM25 over titles and summaries
+│   ├── runner.py        # run one question, collect tool calls, answer, tokens, cost
 │   └── ask.py           # CLI: python -m agent.ask "question"
+├── brief/
+│   ├── compose.py       # weekly data, prompt, validation, rendering (no LLM)
+│   └── weekly.py        # CLI: python -m brief.weekly -> briefs/<week>.md
+├── briefs/              # generated weekly briefs (Markdown)
+├── ops/runs.py          # ops.runs table: track_run() and python -m ops.runs
 ├── app/                 # Streamlit interface
 ├── evals/
 │   ├── checks.py           # numbers next to names, links (no invented ones, recall)
@@ -131,7 +137,10 @@ Quality check: 30 articles are labelled by hand in `evals/`, and the model's tag
   - [x] `query_warehouse` with three safety layers and 23 tests. Found that a plain SELECT could read local files (e.g. `.env`); external access is now disabled.
   - [x] Explicit graph, `agent.ask` CLI with SQL trace, tokens and cost (about $0.001 to $0.004 per question).
   - [x] Evaluation on 4 questions with answers computed by SQL (two of them traps): 4/4 in two runs, about $0.015 per run. Network errors are recorded as ERROR, not FAIL.
-- [ ] `search_articles` tool, weekly brief generation, and the `runs` table with tokens, cost and errors.
+- [x] `search_articles` tool, weekly brief generation, and the `runs` table with tokens, cost and errors.
+  - [x] `ops.runs`: every LLM run (tag, agent question, eval, brief) with status, tokens, cache hits, cost and errors, recorded even when the run fails.
+  - [x] `search_articles`: BM25 index built by dbt, words passed as a bound parameter, same locked-down connection. Eval: 5/5.
+  - [x] Weekly brief as a fixed pipeline (SQL + one LLM call). The model cites references like `[A12]`, code inserts the links and totals, a validator enforces structure and citations. About 2 US cents per brief.
 - [ ] Streamlit app, evaluation on the 30 labelled articles, and a README with an architecture diagram.
 
 ## Changes from the original plan
@@ -150,6 +159,8 @@ Quality check: 30 articles are labelled by hand in `evals/`, and the model's tag
 | Agent built with LangGraph's prebuilt helper | Explicit graph written by hand, `langchain-openai` pointed at DeepSeek, thinking off | Easier to explain and debug; same OpenAI-compatible API as tagging |
 | `query_warehouse` = read-only SQL | Read-only, external access disabled, one SELECT checked by DuckDB's parser | A read-only connection still let a SELECT read files from disk; a prompt injection could have leaked the API key |
 | Agent tested on 3 questions | 4 questions with answers computed by SQL, automatic checks, results saved as JSON | Answers stay valid as data changes; a trap question catches the "summed distinct count" error found while testing |
+| The agent drafts the brief | Fixed pipeline: SQL gathers the week, one LLM call writes it | Same steps every week: reproducible, cheaper, and every link can be checked. The agent stays for open questions |
+| Brief with links written by the model | The model cites `[A12]`; code inserts links and totals; validator enforces sections and citations | Invented links become impossible by construction; rules in code are kept, rules only in the prompt were not |
 | `stg_articles` cleans the summaries | Summaries kept as they are | Photo captions ("Credits: ...") have no delimiter, so a regex would cut real sentences. `summary_en` from the LLM is the clean text |
 
 ## If time runs short

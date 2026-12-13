@@ -141,11 +141,11 @@ Quality check: 30 articles are labelled by hand in `evals/`, and the model's tag
   - [x] `ops.runs`: every LLM run (tag, agent question, eval, brief) with status, tokens, cache hits, cost and errors, recorded even when the run fails.
   - [x] `search_articles`: BM25 index built by dbt, words passed as a bound parameter, same locked-down connection. Eval: 5/5.
   - [x] Weekly brief as a fixed pipeline (SQL + one LLM call). The model cites references like `[A12]`, code inserts the links and totals, a validator enforces structure and citations. About 2 US cents per brief.
-- [ ] API, web page, evaluation on the 30 labelled articles, and a README with an architecture diagram.
+- [x] API, web page, evaluation on the 30 labelled articles, and a README with an architecture diagram.
   - [x] FastAPI service: ask (with streaming), search, briefs, trends, runs; process-wide DuckDB lock
   - [x] Web page: weekly dashboard with charts and licensed mood photos, ask, brief, search, costs
   - [x] Tagging evaluation on 30 hand-labelled articles: is_fashion 30/30, news_type 19/22 first pass (22/22 after reviewing disagreements), brands precision 73%→86%, recall 91%→95%. Weak spot: the model tags funds, investors and people as brands (schema v3 fix pending).
-  - [ ] README with architecture diagram
+  - [x] README with architecture diagram (Mermaid, rendered by GitHub)
 
 ## Changes from the original plan
 

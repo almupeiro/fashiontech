@@ -233,7 +233,7 @@ con.sql("select * from raw._dlt_loads").show()   # historial de cargas de dlt
 
 | Campo | Decisión | Motivo |
 | --- | --- | --- |
-| `brands` | Se quitan espacios y repetidas (sin distinguir mayúsculas), pero **se mantiene cómo lo escribe el modelo** | "adidas", "COS" o "Samsøe Samsøe" tienen su forma propia. Pasarlas a minúsculas las estropearía en el boletín. Para agrupar en dbt se usará `lower(brand)` |
+| `brands` | Se quitan espacios y repetidas (sin distinguir mayúsculas), pero **se mantiene cómo lo escribe el modelo** | "adidas", "COS" o "Acne Studios" tienen su forma propia. Pasarlas a minúsculas las estropearía en el boletín. Para agrupar en dbt se usará `lower(brand)` |
 | `news_type` | `Literal` con 6 valores y la definición de cada uno en la descripción | Sin definiciones, el modelo duda entre categorías. Regla: si dos marcas colaboran, es `collaboration` aunque se lance un producto |
 | `garments`, `colours`, `materials` | Minúsculas, singular, en inglés y sin repetidas | Así "Black" y "black" cuentan como lo mismo en los `GROUP BY`. El singular se le pide al modelo, porque convertir plurales con código es poco fiable |
 | `region` | Texto libre o `None`. "", "null", "unknown" y "N/A" pasan a `None` | Una lista cerrada daría datos más limpios, pero obliga a decidir ahora todas las regiones. Si salen variantes ("US", "USA"), se cierra |
@@ -1285,3 +1285,17 @@ python -m pytest -q
 - **Intervalo de Wilson:** intervalo de confianza para una proporción, fiable con muestras pequeñas y con proporciones cercanas a 0 o a 1.
 - **Precisión y recall:** la precisión mide cuánto de lo que dice el modelo es correcto; el recall, cuánto de lo correcto encuentra.
 - **Adjudicación:** revisar los desacuerdos para decidir quién tenía razón. Mejora las etiquetas, pero si solo se revisan los desacuerdos, favorece al modelo.
+
+### Paso 5: README con diagrama de arquitectura
+
+**Qué:** `README.md` en la raíz, en inglés como el código y el PLAN. Es lo primero que ve quien abre el repositorio en GitHub.
+
+**Decisiones:**
+
+- **El diagrama en Mermaid, no en imagen.** GitHub dibuja los bloques `mermaid` directamente. Es texto: se versiona con git, los cambios se ven en el diff y no se queda desfasado como una imagen exportada.
+- **El diagrama sigue el recorrido de los datos:** feeds → ingesta → tagging → dbt → DuckDB → agente, boletín y API → página. Las llamadas al LLM van con línea discontinua, y todas acaban en `ops.runs`: se ve de un vistazo qué cuesta dinero y dónde queda registrado.
+- **Orden pensado para alguien con dos minutos:** qué es, el diagrama, una tabla por etapa, los resultados con cifras, las decisiones de diseño, cómo ejecutarlo y las limitaciones. Los detalles están en el PLAN y en esta bitácora, a los que el README enlaza.
+- **Cifras con su contexto:** la evaluación del etiquetado aparece con las dos pasadas, el intervalo y la referencia de la clase mayoritaria, igual que en el Paso 4. El punto débil (la precisión en marcas) se dice en el README, no se esconde.
+- **Limitaciones explícitas:** solo resúmenes del RSS, dos semanas de datos, DuckDB con un solo escritor. También qué cambiaría en un despliegue compartido: Postgres o un warehouse, un orquestador y autenticación.
+
+**Cómo probarlo:** en VS Code, abre `README.md` y pulsa `Ctrl+Shift+V` (vista previa). El diagrama Mermaid puede necesitar la extensión "Markdown Preview Mermaid Support". En GitHub se ve sin hacer nada, después del push.

@@ -14,6 +14,7 @@ import openai
 from agent.graph import build_graph
 from agent.runner import run_agent
 from agent.warehouse import db_path_from_env
+from ops.runs import track_run
 
 
 def main() -> None:
@@ -23,16 +24,25 @@ def main() -> None:
     for name in ("httpx", "httpx2"):
         logging.getLogger(name).setLevel(logging.WARNING)
 
-    graph, model = build_graph(db_path_from_env())
-    try:
-        r = run_agent(graph, model, args.question, verbose=True)
-    except openai.AuthenticationError:
-        sys.exit("The LLM provider rejected the API key. Check LLM_API_KEY in .env.")
-    except openai.APIConnectionError:
-        sys.exit("Could not reach the LLM provider (network or DNS problem). "
-                 "Check your connection and try again.")
-    except openai.APIError as e:
-        sys.exit(f"The LLM provider returned an error: {type(e).__name__}: {e}")
+    db_path = db_path_from_env()
+    graph, model = build_graph(db_path)
+    with track_run("agent_question", db_path, model=model,
+                   details={"question": args.question, "source": "cli"}) as run:
+        try:
+            r = run_agent(graph, model, args.question, verbose=True)
+        except openai.AuthenticationError:
+            sys.exit("The LLM provider rejected the API key. Check LLM_API_KEY in .env.")
+        except openai.APIConnectionError:
+            sys.exit("Could not reach the LLM provider (network or DNS problem). "
+                     "Check your connection and try again.")
+        except openai.APIError as e:
+            sys.exit(f"The LLM provider returned an error: {type(e).__name__}: {e}")
+        run.add_usage(r.prompt_tokens, r.cached_tokens, r.completion_tokens, r.cost_usd,
+                      calls=r.llm_calls)
+        run.details.update(queries=r.queries, answered=r.answer is not None,
+                           stopped_at_limit=r.stopped_at_limit)
+        if r.stopped_at_limit:
+            run.status = "partial"
 
     print("\n" + "=" * 70)
     print(r.answer if r.answer else "(no answer)")

@@ -15,6 +15,7 @@ import duckdb
 import openai
 from pydantic import ValidationError
 
+from ops.runs import track_run
 from tagging.llm import estimate_cost_usd, load_config, make_client
 from tagging.schema import SCHEMA_VERSION, ArticleTags
 
@@ -179,7 +180,8 @@ def main():
 
     config = load_config()
     model = config["LLM_MODEL_TAGGING"]
-    con = duckdb.connect(os.environ.get("DUCKDB_PATH", "data/fashion_brief.duckdb"))
+    db_path = os.environ.get("DUCKDB_PATH", "data/fashion_brief.duckdb")
+    con = duckdb.connect(db_path)
     con.execute(DDL)
 
     cols = ["article_id", "source", "title", "summary"]
@@ -196,33 +198,40 @@ def main():
 
     client = make_client(config)
     totals = {"ok": 0, "failed": 0, "prompt_tokens": 0, "cached_tokens": 0, "completion_tokens": 0, "cost": 0.0}
+    run_details = {"schema_version": SCHEMA_VERSION, "limit": args.limit, "to_tag": len(articles)}
 
-    for i, art in enumerate(articles, 1):
-        try:
-            tags, raw, attempts, tokens, error = tag_article(client, model, art)
-        except openai.AuthenticationError:
-            raise  # a wrong key will fail for every article: stop now
-        except openai.APIError as exc:  # still failing after the client's own retries
-            log.error("[%d/%d] API error, skipped: %s", i, len(articles), exc)
-            totals["failed"] += 1
-            continue
+    with track_run("tag", db_path, model=model, details=run_details) as run:
+        for i, art in enumerate(articles, 1):
+            try:
+                tags, raw, attempts, tokens, error = tag_article(client, model, art)
+            except openai.AuthenticationError:
+                raise  # a wrong key will fail for every article: stop now
+            except openai.APIError as exc:  # still failing after the client's own retries
+                log.error("[%d/%d] API error, skipped: %s", i, len(articles), exc)
+                totals["failed"] += 1
+                continue
 
-        cost = estimate_cost_usd(model, **tokens) or 0.0
-        for k in ("prompt_tokens", "cached_tokens", "completion_tokens"):
-            totals[k] += tokens[k]
-        totals["cost"] += cost
+            cost = estimate_cost_usd(model, **tokens) or 0.0
+            for k in ("prompt_tokens", "cached_tokens", "completion_tokens"):
+                totals[k] += tokens[k]
+            totals["cost"] += cost
+            run.add_usage(tokens["prompt_tokens"], tokens["cached_tokens"],
+                          tokens["completion_tokens"], cost, calls=attempts)
 
-        if tags:
-            save_tags(con, art["article_id"], tags, model, attempts, tokens, cost, raw)
-            totals["ok"] += 1
-            log.info("[%d/%d] %-13s %-13s %s", i, len(articles), art["source"], tags.news_type,
-                     ", ".join(tags.brands[:3]) or "-")
-        else:
-            save_failure(con, art["article_id"], model, attempts, error, raw, tokens, cost)
-            totals["failed"] += 1
-            log.error("[%d/%d] failed after %d attempts", i, len(articles), attempts)
+            if tags:
+                save_tags(con, art["article_id"], tags, model, attempts, tokens, cost, raw)
+                totals["ok"] += 1
+                log.info("[%d/%d] %-13s %-13s %s", i, len(articles), art["source"], tags.news_type,
+                         ", ".join(tags.brands[:3]) or "-")
+            else:
+                save_failure(con, art["article_id"], model, attempts, error, raw, tokens, cost)
+                totals["failed"] += 1
+                log.error("[%d/%d] failed after %d attempts", i, len(articles), attempts)
 
-    con.close()
+        con.close()
+        run.details.update(tagged=totals["ok"], failed=totals["failed"])
+        if totals["failed"]:
+            run.status = "partial"
     cache_pct = 100 * totals["cached_tokens"] / totals["prompt_tokens"] if totals["prompt_tokens"] else 0
     print(
         f"\nTagged: {totals['ok']}  Failed: {totals['failed']}\n"

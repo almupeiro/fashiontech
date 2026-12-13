@@ -724,3 +724,79 @@ python -m evals.agent_questions --only 4 # una sola pregunta
 - **La distinción importante:** un `ERROR` (no se pudo ejecutar) no es un `FAIL` (el agente se equivocó). Mezclarlos falsearía la medida de calidad.
 
 **Resultados en el repo:** los JSON de `evals/results/` se suben. Son la prueba de que el agente se evaluó y permiten comparar entre versiones del prompt. Solo contienen titulares y enlaces públicos.
+
+## Hito 5: tabla `runs`, búsqueda y boletín semanal
+
+### Decisiones del hito (aprobadas antes de escribir código)
+
+#### El boletín se genera con datos fijos y una sola llamada al LLM, no con el agente
+
+La idea original era que el agente del hito 4 redactara el boletín: darle una instrucción tipo "escribe el boletín de esta semana" y dejarle decidir qué consultar. Se cambia por una cadena fija de dos pasos:
+
+1. **Un script reúne los datos con consultas SQL fijas:** top de marcas, colaboraciones, lanzamientos y noticias de negocio de la semana, cada una con su enlace.
+2. **Una sola llamada a `deepseek-v4-pro`** redacta el boletín a partir de esos datos y nada más.
+
+**Por qué:**
+
+- **El boletín es una tarea fija.** Todas las semanas se necesitan las mismas secciones. Un agente sirve cuando no se sabe de antemano qué pasos hay que dar, como en una pregunta abierta. Aquí sí se sabe, así que dejar que el modelo decida qué consultar solo añade variación sin aportar nada.
+- **Reproducible.** Con consultas fijas, dos ejecuciones sobre los mismos datos parten de la misma información. Con el agente, una semana puede consultar las colaboraciones y la siguiente olvidarlas. Lo vimos en el hito 4: la misma pregunta usó 1 consulta en una ejecución y 2 en otra.
+- **Comprobable.** Como sabemos exactamente qué enlaces le pasamos, se puede verificar que **cada enlace del boletín está en esa lista**. Si aparece uno que no le dimos, es inventado y el boletín se marca como fallido. Con el agente, la lista de enlaces "válidos" dependería de lo que hubiera consultado.
+- **Más barato y predecible.** Una llamada en vez de un bucle de 2 a 10 llamadas, cada una reenviando todo el historial. El coste por boletín se conoce de antemano.
+- **Más fácil de depurar.** Si el boletín sale mal, se separa enseguida si el problema está en los datos (la consulta) o en la redacción (el prompt). Con el agente, ambas cosas van mezcladas en un bucle.
+- **Qué se pierde:** flexibilidad. El agente podría encontrar algo inesperado ("esta semana hay muchas noticias de Dinamarca"). Se compensa así: las preguntas abiertas siguen yendo al agente, y la búsqueda `search_articles` le da otra forma de explorar.
+- **Regla general:** usar un flujo fijo cuando los pasos se conocen y un agente cuando no. Un flujo fijo con LLM en algunos pasos suele ser más fiable que un agente libre para tareas que se repiten.
+
+**Lo que no resuelve:** el modelo puede seguir añadiendo conocimiento propio, como el "LV es de LVMH" del hito 4. Las instrucciones lo prohíben, la comprobación de enlaces detecta los inventados, y el boletín termina con "Draft: review before sending", porque una persona lo revisa antes de enviarlo.
+
+#### Otras decisiones del hito
+
+| Decisión | Elección | Por qué |
+| --- | --- | --- |
+| Registro de ejecuciones | Tabla `ops.runs` en el mismo DuckDB: tipo, inicio, fin, estado, modelo, llamadas, tokens, coste, error y detalles en JSON | Saber cuánto cuesta y cuánto falla cada parte. La ingesta no se registra aquí porque dlt ya guarda su historial en `_dlt_loads` |
+| Búsqueda | BM25 (extensión FTS de DuckDB) sobre el título y `summary_en`, con el índice reconstruido en el `dbt build` | Para temas que no son etiquetas ("sostenibilidad"). Sin embeddings, porque con 231 artículos no compensan |
+| Seguridad de la búsqueda | Cargar la extensión, luego cortar el acceso externo y luego bloquear la configuración (`lock_configuration`) | Con el acceso externo cortado no se puede cargar la extensión. En este orden sí, y después no se puede deshacer. Comprobado sobre una copia temporal de la base de datos |
+
+### Paso 1: la tabla `ops.runs`
+
+**Qué:**
+
+| Fichero | Qué hace |
+| --- | --- |
+| `ops/runs.py` | `track_run()`: un bloque `with` que registra la ejecución al terminar, vaya bien o mal. `python -m ops.runs` muestra las últimas ejecuciones y los totales por tipo |
+| `tests/test_runs.py` | 6 tests sobre una base de datos temporal |
+| `tagging/tag_articles.py` | Registra cada tanda como `tag`: llamadas, tokens, coste, artículos etiquetados y fallidos |
+| `agent/ask.py` | Registra cada pregunta como `agent_question`: la pregunta, el SQL ejecutado y si contestó |
+| `evals/agent_questions.py` | Registra cada evaluación como `eval`: aciertos, errores y el nombre del JSON de resultados |
+
+**Columnas:** `run_id`, `run_type`, `started_at`, `finished_at`, `duration_s`, `status`, `model`, `llm_calls`, `prompt_tokens`, `cached_tokens`, `completion_tokens`, `cost_usd`, `error`, y `details` en formato JSON.
+
+**Por qué:**
+
+- **Un gestor de contexto (`with`), no llamadas sueltas a "guardar".** El registro se escribe en el `finally`, así que se guarda también cuando hay una excepción, y es la ejecución fallida la que más interesa tener apuntada. Después, la excepción se vuelve a lanzar: registrar no oculta errores.
+- **Cuatro estados:**
+  - `ok`;
+  - `partial`: se ejecutó pero algo no terminó, por ejemplo artículos que no se pudieron etiquetar, o una pregunta de la evaluación que no pudo correr;
+  - `error`: hubo una excepción;
+  - `interrupted`: Ctrl+C.
+- **El estado dice si se pudo ejecutar, no si el resultado es bueno.** Una evaluación que corre entera y saca un FAIL tiene estado `ok`, con los aciertos en `details`. Al principio lo puse mal (FAIL → `partial`) y lo corregí: es la misma distinción entre ERROR y FAIL del hito 4. Mezclar salud y calidad haría que una alerta de "ejecuciones fallidas" saltara cuando el agente se equivoca, y no cuando el sistema está roto.
+- **Un fallo al registrar no rompe el trabajo.** Si DuckDB está bloqueado por otro proceso, se muestra un aviso y el trabajo sigue. El registro es secundario. Hay un test para esto.
+- **Una conexión de escritura corta para cada registro.** DuckDB solo deja escribir a un proceso a la vez. En producción, esta tabla iría en Postgres o en una herramienta de observabilidad (LangSmith, Langfuse), que además guardan cada llamada al LLM.
+- **`details` en JSON:** cada tipo de ejecución guarda cosas distintas (la pregunta y el SQL; los etiquetados y fallidos; los aciertos). Una columna JSON evita una tabla por tipo. Las columnas que se suman y se filtran (tokens, coste, estado) sí van por separado.
+- **El `--dry-run` no registra nada,** porque no llama a la API.
+- **Limitación:** si `run_agent` falla a mitad de camino, los tokens gastados antes del fallo no se suman, porque el resultado parcial se pierde con la excepción. La ejecución queda registrada como `error`, pero con un coste algo menor del real.
+
+**Prueba real:** "How many fashion articles did each source publish in the latest week?" → 2 llamadas, 90 % de caché, $0.0010, 3,1 segundos, registrada como `agent_question` con estado `ok`.
+
+**Cómo probarlo:**
+
+```powershell
+python -m pytest -q                  # 53 tests en verde
+python -m agent.ask "How many fashion articles did each source publish in the latest week?"
+python -m ops.runs                   # últimas ejecuciones y totales por tipo
+```
+
+**Conceptos:**
+
+- **Observabilidad:** poder responder qué ha pasado, cuánto ha costado y qué ha fallado sin tener que reproducirlo.
+- **Gestor de contexto:** un objeto que ejecuta código al entrar y al salir de un bloque `with`, también cuando sale por una excepción.
+- **Salud frente a calidad:** "¿se ejecutó?" y "¿acertó?" son métricas distintas, con alertas distintas.

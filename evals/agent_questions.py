@@ -19,6 +19,7 @@ import openai
 from agent.graph import build_graph
 from agent.runner import run_agent
 from agent.warehouse import connect_read_only, db_path_from_env
+from ops.runs import track_run
 from evals.checks import check_links, check_pairs
 
 RESULTS_DIR = Path(__file__).parent / "results"
@@ -90,44 +91,53 @@ def main() -> None:
     graph, model = build_graph(db_path)
     selected = [(i, c) for i, c in enumerate(CASES, 1) if args.only in (None, i)]
 
-    records = []
-    for i, make_case in selected:
-        with connect_read_only(db_path) as con:
-            question, check = make_case(con)
-        print(f"\n[{i}] {question}")
-        try:
-            result = run_agent(graph, model, question)
-        except openai.AuthenticationError:
-            raise   # a bad key will fail every question: stop now
-        except openai.APIError as e:
-            # Network or provider failure: record it and go on with the next question,
-            # so one outage does not throw away the other results.
-            print(f"    ERROR | {type(e).__name__}: {e}")
-            records.append({"case": make_case.__name__, "passed": False, "status": "ERROR",
-                            "detail": f"{type(e).__name__}: {e}", "question": question,
-                            "cost_usd": None})
-            continue
-        passed, detail = check(result.answer or "")
-        if result.stopped_at_limit:
-            passed, detail = False, "agent hit the step limit"
-        status = "PASS" if passed else "FAIL"
-        cost = f"${result.cost_usd:.4f}" if result.cost_usd is not None else "?"
-        print(f"    {status} | {detail} | {len(result.queries)} queries | {cost}")
-        records.append({"case": make_case.__name__, "passed": passed, "status": status,
-                        "detail": detail, **asdict(result)})
+    with track_run("eval", db_path, model=model, details={"only": args.only}) as run:
+        records = []
+        for i, make_case in selected:
+            with connect_read_only(db_path) as con:
+                question, check = make_case(con)
+            print(f"\n[{i}] {question}")
+            try:
+                result = run_agent(graph, model, question)
+            except openai.AuthenticationError:
+                raise   # a bad key will fail every question: stop now
+            except openai.APIError as e:
+                # Network or provider failure: record it and go on with the next question,
+                # so one outage does not throw away the other results.
+                print(f"    ERROR | {type(e).__name__}: {e}")
+                records.append({"case": make_case.__name__, "passed": False, "status": "ERROR",
+                                "detail": f"{type(e).__name__}: {e}", "question": question,
+                                "cost_usd": None})
+                continue
+            passed, detail = check(result.answer or "")
+            if result.stopped_at_limit:
+                passed, detail = False, "agent hit the step limit"
+            status = "PASS" if passed else "FAIL"
+            cost = f"${result.cost_usd:.4f}" if result.cost_usd is not None else "?"
+            print(f"    {status} | {detail} | {len(result.queries)} queries | {cost}")
+            records.append({"case": make_case.__name__, "passed": passed, "status": status,
+                            "detail": detail, **asdict(result)})
 
-    total_cost = sum(r["cost_usd"] or 0 for r in records)
-    n_passed = sum(r["passed"] for r in records)
-    n_errors = sum(r["status"] == "ERROR" for r in records)
-    errors_text = f" | {n_errors} could not run (see ERROR above)" if n_errors else ""
-    print(f"\n{n_passed}/{len(records)} passed{errors_text} | total ${total_cost:.4f}")
+        total_cost = sum(r["cost_usd"] or 0 for r in records)
+        n_passed = sum(r["passed"] for r in records)
+        n_errors = sum(r["status"] == "ERROR" for r in records)
+        errors_text = f" | {n_errors} could not run (see ERROR above)" if n_errors else ""
+        print(f"\n{n_passed}/{len(records)} passed{errors_text} | total ${total_cost:.4f}")
 
-    RESULTS_DIR.mkdir(exist_ok=True)
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    out = RESULTS_DIR / f"agent_{stamp}.json"
-    out.write_text(json.dumps({"model": model, "results": records}, indent=2, ensure_ascii=False),
-                   encoding="utf-8")
-    print(f"Saved answers and SQL to {out.relative_to(Path.cwd()) if out.is_relative_to(Path.cwd()) else out}")
+        RESULTS_DIR.mkdir(exist_ok=True)
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        out = RESULTS_DIR / f"agent_{stamp}.json"
+        out.write_text(json.dumps({"model": model, "results": records}, indent=2, ensure_ascii=False),
+                       encoding="utf-8")
+        print(f"Saved answers and SQL to {out.relative_to(Path.cwd()) if out.is_relative_to(Path.cwd()) else out}")
+        for r in records:
+            if r["status"] != "ERROR":
+                run.add_usage(r["prompt_tokens"], r["cached_tokens"], r["completion_tokens"],
+                              r["cost_usd"], calls=r["llm_calls"])
+        run.details.update(passed=n_passed, total=len(records), errors=n_errors, results_file=out.name)
+        # status = could it run? Quality (passed/total) lives in details, not in status.
+        if n_errors:
+            run.status = "partial"
 
 
 if __name__ == "__main__":

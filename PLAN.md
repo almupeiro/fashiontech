@@ -56,9 +56,17 @@ fashion-brief/
 │   ├── models/marts/    # fct_articles, fct_article_tags, weekly_brand_summary
 │   └── tests/           # singular tests, e.g. weekly summary reconciliation
 ├── scripts/query.py     # run a read-only SQL query from the terminal
-├── agent/               # LangGraph graph and tools
+├── agent/
+│   ├── warehouse.py     # query_warehouse: read-only, no file access, single SELECT
+│   ├── prompt.py        # system prompt: live column list + hand-written table notes
+│   ├── graph.py         # explicit LangGraph graph: model -> tools -> model
+│   ├── runner.py        # run one question, collect SQL, answer, tokens, cost
+│   └── ask.py           # CLI: python -m agent.ask "question"
 ├── app/                 # Streamlit interface
-├── evals/               # hand-labelled articles
+├── evals/
+│   ├── checks.py           # numbers next to names, links (no invented ones, recall)
+│   ├── agent_questions.py  # agent eval: truth computed with SQL at run time
+│   └── results/            # JSON of every eval run (answers, SQL, cost)
 ├── tests/               # pytest tests
 ├── docs/bitacora.md     # step-by-step log of decisions (Spanish)
 ├── .dlt/config.toml     # dlt settings (telemetry off), no secrets
@@ -119,7 +127,10 @@ Quality check: 30 articles are labelled by hand in `evals/`, and the model's tag
 - [x] dbt project with `stg_articles`, `fct_article_tags` and `weekly_brand_summary`.
   - [x] Sources with freshness checks, staging views in UTC, only the current tag schema version.
   - [x] Marts: `fct_articles`, `fct_article_tags`, `weekly_brand_summary` (fashion only). 34 tests, including a reconciliation test.
-- [ ] LangGraph agent with the `query_warehouse` tool, answering 3 test questions.
+- [x] LangGraph agent with the `query_warehouse` tool, answering 3 test questions.
+  - [x] `query_warehouse` with three safety layers and 23 tests. Found that a plain SELECT could read local files (e.g. `.env`); external access is now disabled.
+  - [x] Explicit graph, `agent.ask` CLI with SQL trace, tokens and cost (about $0.001 to $0.004 per question).
+  - [x] Evaluation on 4 questions with answers computed by SQL (two of them traps): 4/4 in two runs, about $0.015 per run. Network errors are recorded as ERROR, not FAIL.
 - [ ] `search_articles` tool, weekly brief generation, and the `runs` table with tokens, cost and errors.
 - [ ] Streamlit app, evaluation on the 30 labelled articles, and a README with an architecture diagram.
 
@@ -136,6 +147,9 @@ Quality check: 30 articles are labelled by hand in `evals/`, and the model's tag
 | Basic schema | Schema with field descriptions, normalisation and tests | Cleaner data for dbt and fewer wasted retries |
 | No fashion filter | Required `is_fashion` field, versioned schema | A third of Hypebeast's articles are tech, cars or toys. Filtering `news_type = 'other'` would mix two questions and fail both ways |
 | Three dbt models | Two staging views and three marts, adding `fct_articles` | The agent needs whole articles (title, link, summary) to cite sources, not only tag counts |
+| Agent built with LangGraph's prebuilt helper | Explicit graph written by hand, `langchain-openai` pointed at DeepSeek, thinking off | Easier to explain and debug; same OpenAI-compatible API as tagging |
+| `query_warehouse` = read-only SQL | Read-only, external access disabled, one SELECT checked by DuckDB's parser | A read-only connection still let a SELECT read files from disk; a prompt injection could have leaked the API key |
+| Agent tested on 3 questions | 4 questions with answers computed by SQL, automatic checks, results saved as JSON | Answers stay valid as data changes; a trap question catches the "summed distinct count" error found while testing |
 | `stg_articles` cleans the summaries | Summaries kept as they are | Photo captions ("Credits: ...") have no delimiter, so a regex would cut real sentences. `summary_en` from the LLM is the clean text |
 
 ## If time runs short

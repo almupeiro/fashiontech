@@ -1,0 +1,69 @@
+{
+  "model": "deepseek-v4-pro",
+  "results": [
+    {
+      "case": "case_top_brands",
+      "passed": true,
+      "detail": "all 4 values found",
+      "question": "Which brands got the most coverage in the latest week?",
+      "answer": "The most-covered brands in the latest week (2026-12-07):\n\n| Brand | Articles |\n|---|---|\n| Nike | 10 |\n| Adidas | 8 |\n| LVMH | 4 |\n| Louis Vuitton | 4 |\n| Australian Fashion Council | 3 |\n| Authentic Brands Group | 3 |\n| Christina Stambolian | 3 |\n| Dior | 3 |\n| Frasers Group | 3 |\n| Kering | 3 |\n| Moncler | 3 |\n| New Balance | 3 |\n| Puma | 3 |\n| Sotheby's | 3 |\n| Birkenstock | 2 |\n\nNike leads with 10 articles, followed by Adidas with 8.",
+      "queries": [
+        "SELECT brand, SUM(article_count) AS total_articles\nFROM marts.weekly_brand_summary\nWHERE published_week = DATE '2026-12-07'\nGROUP BY brand\nORDER BY total_articles DESC, brand\nLIMIT 15"
+      ],
+      "llm_calls": 2,
+      "prompt_tokens": 2507,
+      "cached_tokens": 2176,
+      "completion_tokens": 254,
+      "cost_usd": 0.001538504,
+      "stopped_at_limit": false
+    },
+    {
+      "case": "case_collaborations",
+      "passed": true,
+      "detail": "cited 33, expected 33, recall 100%, invented 0",
+      "question": "List all of this week's fashion collaborations, with the link to each article.",
+      "answer": "Here are this week's (week of 2026-12-07) fashion collaborations:\n\n1. **J.Crew and U.S. Ski & Snowboard debut second collaborative collection** — https://fashionunited.com/news/retail/j-crew-and-u-s-ski-snowboard-debut-second-collaborative-collection/2026120776163\n2. **Brazilian techwear brand Insider launches limited-edition parka made with Spinnova fibre** — https://fashionunited.com/news/fashion/brazilian-techwear-brand-insider-launches-limited-edition-parka-made-with-spinnova-fibre/2026120876197\n3. **Adidas and Rick Owens reissue Mastodon sneaker for its 10th anniversary** — https://fashionunited.com/news/fashion/adidas-and-rick-owens-reissue-mastodon-sneaker-for-its-10th-anniversary/2026120876208\n4. **Michael Kors releases exclusive holiday eyewear styles with GlassesUSA.com** — https://fashionunited.com/news/fashion/michael-kors-releases-exclusive-holiday-eyewear-styles-with-glassesusa-com/2026120976222\n5. **Uber Eats partners with Leap to bring fashion brands to on-demand shopping** — https://fashionunited.com/news/business/uber-eats-partners-with-leap-to-bring-fashion-brands-to-on-demand-shopping/2026120976228\n6. **Lil Yachty's Latest Collab Is a Noughties Throwback** — https://www.highsnobiety.com/p/lil-yachty-nike-us-force-1/\n7. **As Monique Lhuillier Fetes 30 Years in Fashion, Her Home Aesthetic Is Evolving** — https://wwd.com/home-design/home-decor/monique-lhuillier-30-years-fashion-home-decor-evolution-1239486912/\n8. **Moncler, FAO Schwarz Create Teddy Bear, Charms for Holiday Season** — https://wwd.com/fashion-news/fashion-scoops/moncler-fao-schwarz-eddy-bear-charms-fifth-avenue-1239485657/\n9. **fragment design Stamps Its Lightning Bolt on Timberland's 6-Inch Boot and 3-Eye Boat Shoe** — https://hypebeast.com/2026/12/fragment-design-timberland-6-inch-boot-3-eye-boat-shoe-tb0a5rnweq4-tb0a5rnw07f-tb0a5n5uw02-collaboration-release-info\n10. **66°North Reimagines HOKA's Tor Ultra Lo in Three Icelandic-Inspired Colorways** — https://hypebeast.com/2026/12/66-north-hoka-tor-ultra-lo-1185593-dgry-dark-grey-1185593-earb-earth-brown-1185593-gcb-glacier-blue-collaboration-release-info\n11. **Miu Miu Laces Up Wrangler's Vintage Cowboy Cut Jeans for Its Upcycled Collab** — https://hypebeast.com/2026/12/wrangler-miu-miu-upcycled-cowboy-cut-jeans-release-info-collection-announcement\n12. **StreetSouk and Nike Unveil Debut Collaborative Air Force 1 Low** — https://hypebeast.com/2026/12/streetsouk-nike-air-force-1-low-collaboration-release-info\n13. **The Latest Wu-Tang Clan x Albino & Preto Capsule Proves the Wu Is for the Dojo Too** — https://hypebeast.com/2026/12/wu-tang-clan-albino-preto-collaboration-collection-release-info\n14. **Bentley and PICANTE Reunite With a One-of-One Convertible and 18-Piece Capsule** — https://hypebeast.com/2026/12/bentley-picante-legacy-in-motion-collaboration-release-info\n15. **Inside Target's 'Emily in Paris' collection with costume designer Marylin Fitoussi** — https://fashionunited.com/news/fashion/inside-targets-emily-in-paris-collection-with-costume-designer-marylin-fitoussi/2026121076250\n16. **Perfect Moment and Nars Team on Ski Capsule** — https://wwd.com/fashion-news/fashion-scoops/perfect-moment-nars-ski-capsule-revolve-us-launch-1239487004/\n17. **EXCLUSIVE: Gen Z-approved Blank Street Taps Ugg for Cozy Cup Sleeve This Holiday Season** — https://wwd.com/footwear-news/shoe-industry-news/blank-street-ugg-coffee-sleeve-release-details-1239488944/\n18. **Gentle Monster unveils 'Intelligent Eyewear' collection featuring Google Gemini AI** — https://fashionunited.com/news/fashion/gentle-monster-unveils-intelligent-eyewear-collection-featuring-google-gemini-ai/2026121076255\n19. **Stan Smith Himself Wore This Collab at PFW** — https://www.highsnobiety.com/p/stan-smith-himself-wore-this-collab-at-pfw/\n20. **Italian mill Candiani develops Merino wool denim in collaboration with Woolmark** — https://fashionunited.com/news/fashion/italian-mill-candiani-develops-merino-wool-denim-in-collaboration-with-woolmark/2026121076256\n21. **VERDY Decks the Halls of Dover Street Market With Festive Capsule** — https://hypebeast.com/2026/12/verdy-holidays-dsm-collaboration-release-info\n22. **DC Shoes Partners With Sony Pictures on Jumanji Footwear** — https://wwd.com/footwear-news/shoe-industry-news/jumanji-open-world-footwear-dc-shoes-skateboarding-1239484385/\n23. **Klarna partners with BestSecret to offer flexible payments across 16 European markets** — https://fashionunited.com/news/business/klarna-partners-with-bestsecret-to-offer-flexible-payments-across-16-european-markets/2026121076259\n24. **Moncler teams up with FAO Schwarz to celebrate shared New York history** — https://fashionunited.com/news/fashion/moncler-teams-up-with-fao-schwarz-to-celebrate-shared-new-york-history/2026121076262\n25. **A$AP Rocky Makes the Black Cat Lucky With the PUMA Straycat** — https://hypebeast.com/2026/12/asap-rocky-puma-straycat-drop-2-406724-03-release-info\n26. **Steve Madden celebrates 15 years in India with Gully Labs collaboration** — https://fashionunited.com/news/retail/steve-madden-celebrates-15-years-in-india-with-gully-labs-collaboration/2026121176270\n27. **Seoul Ease Meets Tokyo Camo in the Debut AAPE and emis Collection** — https://hypebeast.com/2026/12/seoul-ease-meets-tokyo-camo-in-the-debut-aape-and-emis-collection\n28. **Trapstar Brings \"Doomsday\" to the Streets With a Three-Piece Sneaker Collection** — https://hypebeast.com/2026/12/trapstar-marvel-doomsday-collaboration-release-info\n29. **British Fashion Council and Pandora launch BFC Jewellery Fund: Who can apply and when** — https://fashionunited.com/news/business/british-fashion-council-and-pandora-launch-bfc-jewellery-fund-who-can-apply-and-when/2026121176275\n30. **Jins and Jasper Morrison reunite for titanium eyewear collection** — https://fashionunited.com/news/fashion/jins-and-jasper-morrison-reunite-for-titanium-eyewear-collection/2026121176276\n31. **adidas' New Flashy Samba Is Kicking Up a Little Skatepark Dust** — https://www.highsnobiety.com/p/adidas-samba-adv/\n32. **UNIQLO and Pokémon Link up for a Pokécology-Inspired UT Capsule Collection** — https://hypebeast.com/2026/12/uniqlo-and-pokemon-link-up-for-a-pokecology-inspired-ut-capsule-collection\n33. **Engineered Garments and Paraboot's \"William\" Silhouette Merges a Double Monk Strap and a Wingtip Derby** — https://hypebeast.com/2026/12/engineered-garments-paraboot-william-fall-winter-fw-2026-collaboration-release-info\n\nThat's 33 fashion collaborations this week.",
+      "queries": [
+        "SELECT title, link, source, published_at_utc\nFROM marts.fct_articles\nWHERE is_fashion = true\n  AND news_type = 'collaboration'\n  AND published_week = DATE '2026-12-07'\nORDER BY published_at_utc"
+      ],
+      "llm_calls": 2,
+      "prompt_tokens": 4847,
+      "cached_tokens": 4608,
+      "completion_tokens": 2079,
+      "cost_usd": 0.008751072,
+      "stopped_at_limit": false
+    },
+    {
+      "case": "case_non_fashion_by_source",
+      "passed": true,
+      "detail": "all 4 values found",
+      "question": "How many articles per source were not about fashion?",
+      "answer": "Non-fashion articles per source:\n\n| Source | Articles |\n|---|---|\n| Hypebeast | 22 |\n| FashionUnited | 8 |\n| WWD | 7 |\n| Highsnobiety | 6 |",
+      "queries": [
+        "SELECT source, COUNT(*) AS article_count\nFROM marts.fct_articles\nWHERE is_fashion = false\nGROUP BY source\nORDER BY article_count DESC, source"
+      ],
+      "llm_calls": 2,
+      "prompt_tokens": 2410,
+      "cached_tokens": 2176,
+      "completion_tokens": 124,
+      "cost_usd": 0.000895664,
+      "stopped_at_limit": false
+    },
+    {
+      "case": "case_nike_sources",
+      "passed": true,
+      "detail": "all 1 values found",
+      "question": "In how many different sources did Nike appear in the latest week?",
+      "answer": "Nike appeared in **3 different sources** in the latest week (2026-12-07).",
+      "queries": [
+        "SELECT COUNT(DISTINCT source) AS distinct_sources\nFROM marts.fct_article_tags\nWHERE tag_type = 'brand'\n  AND tag_key = 'nike'\n  AND is_fashion = true\n  AND published_week = DATE '2026-12-07'"
+      ],
+      "llm_calls": 2,
+      "prompt_tokens": 2414,
+      "cached_tokens": 2176,
+      "completion_tokens": 125,
+      "cost_usd": 0.000904904,
+      "stopped_at_limit": false
+    }
+  ]
+}

@@ -646,3 +646,81 @@ python -m agent.ask "Which brands got the most coverage in the latest week?"
 - **Lo comprobé a mano** con `scripts/query.py`, y de paso cometí el error que `tag_key` evita: al agrupar por `tag_value` salían `Adidas` (4) y `adidas` (4) por separado, cuando son 8 artículos de la misma marca.
 
 **Coste:** entre $0.001 y $0.0035 por pregunta, con 2 o 3 llamadas al LLM. La caché llega al 92-94 % cuando se repite la misma pregunta, porque el prompt de sistema es idéntico.
+
+### Paso 3: evaluación del agente con respuestas conocidas
+
+**Qué:**
+
+| Fichero | Qué hace |
+| --- | --- |
+| `agent/runner.py` | `run_agent()` ejecuta el agente sobre una pregunta y devuelve un `AgentResult` (respuesta, SQL, tokens, coste). Lo usan `ask.py` y la evaluación |
+| `evals/checks.py` | Comprobaciones automáticas: un nombre y un número en la misma línea, y enlaces (ninguno inventado y porcentaje de los esperados que aparecen) |
+| `evals/agent_questions.py` | 4 preguntas. Para cada una, la respuesta correcta se calcula con SQL escrito a mano y se compara con la del agente. Guarda todo en `evals/results/agent_<fecha>.json` |
+| `tests/test_checks.py` | 8 tests de las propias comprobaciones |
+
+**Las preguntas:**
+
+| # | Pregunta | Qué pone a prueba | Cómo se comprueba |
+| --- | --- | --- | --- |
+| 1 | Marcas con más cobertura en la última semana | Agregar y entender "última semana" | Las marcas por encima del empate en el 5.º puesto, con su número exacto |
+| 2 | Todas las colaboraciones de la semana, con enlace | Filtrar, completitud y no inventar | Ningún enlace inventado y al menos el 90 % de los esperados |
+| 3 | Artículos que no son de moda, por medio | **Trampa:** el resumen semanal solo tiene moda | Los 4 números exactos |
+| 4 | En cuántos medios distintos salió Nike | **Trampa:** el error de "6 fuentes" | El número exacto (3) |
+
+**Por qué:**
+
+- **La verdad se calcula con SQL en el momento, no se escribe a mano.** Cuando entren artículos nuevos, las respuestas correctas cambian y la evaluación sigue valiendo.
+- **Solo se comprueba automáticamente lo que no es ambiguo:** números junto a nombres y enlaces. Si la redacción es buena, lo decide una persona leyendo el JSON.
+- **En la pregunta 1 solo cuentan las marcas por encima del empate.** Las que empatan a 3 pueden aparecer o no según dónde corte el agente, y eso no es un error.
+- **Los checks tienen sus propios tests.** Un check que se equivoca da PASS falsos. Encontré uno al revisarlo, antes de usarlo: con `number=1`, la expresión regular aceptaba "10". Ahora un test lo comprueba.
+- **Comprobar los enlaces detecta las invenciones.** Un enlace que no está en la base de datos es casi seguro inventado. Es la alucinación más dañina en un boletín.
+- **El resultado se guarda en JSON** (respuesta, SQL, coste). Así se puede comparar entre versiones del prompt y revisar a mano.
+
+**Resultado (12 de diciembre de 2026): 4 de 4, $0.016 en total.**
+
+| # | Resultado | Detalle | Consultas | Coste |
+| --- | --- | --- | --- | --- |
+| 1 | PASS | Los 4 valores correctos (Nike 10, Adidas 8, LVMH 4, Louis Vuitton 4) | 2 | $0.0025 |
+| 2 | PASS | 33 de 33 enlaces y 0 inventados | 1 | $0.0119 |
+| 3 | PASS | Los 4 números correctos, usando `fct_articles` | 1 | $0.0009 |
+| 4 | PASS | 3 medios, con `COUNT(DISTINCT source)` sobre `fct_article_tags` | 1 | $0.0009 |
+
+**Lo que los checks no ven (revisión a mano del JSON):**
+
+- **Pregunta 1: el modelo repite un error de columna.** Primero intentó `COUNT(DISTINCT source)` sobre `weekly_brand_summary`, la misma columna inexistente que en la prueba en español. Se corrigió solo, pero gasta una llamada de más. La nota del prompt dice qué no hacer, pero el modelo sigue queriendo esa columna.
+- **Pregunta 1: una afirmación que no sale de los datos.** "Louis Vuitton is an LVMH-owned brand, so their combined coverage would be 8 articles."
+  - Es cierto que LVMH es dueño de Louis Vuitton, pero lo sabe el modelo, no nuestras tablas.
+  - El 8 está mal: un artículo que menciona a las dos marcas cuenta dos veces.
+  - El prompt ya dice "no inventes números", y aun así pasa. Es el tipo de error que, en el boletín del hito 5, tendrá que revisar una persona.
+- **Pregunta 2: el coste depende de la salida.** 33 enlaces son muchos tokens de salida, que son los más caros. Por eso cuesta 10 veces más que las demás.
+- **Pregunta 2: errores del etiquetado, no del agente.** Algunos artículos marcados como `collaboration` son dudosos (un parka "made with Spinnova fibre" es más un lanzamiento con un proveedor). El agente filtra bien; la etiqueta de origen es discutible. Esto se mide en la evaluación del etiquetado del hito 6.
+
+**Cómo probarlo:**
+
+```powershell
+python -m pytest -q                      # 47 tests en verde
+python -m evals.agent_questions          # 4 preguntas, unos 1,6 céntimos
+python -m evals.agent_questions --only 4 # una sola pregunta
+```
+
+**Conceptos:**
+
+- **Evaluación con respuestas conocidas (*golden answers*):** comparar la salida del agente con un resultado calculado de forma independiente.
+- **Regresión:** algo que funcionaba y deja de funcionar tras un cambio. Volver a ejecutar la evaluación tras cada cambio del prompt lo detecta.
+- **Recall (exhaustividad):** de lo que debería aparecer, cuánto aparece. Aquí, enlaces citados entre enlaces esperados.
+- **Alucinación:** contenido que el modelo presenta como cierto sin que venga de los datos. Los enlaces se pueden comprobar automáticamente; las afirmaciones en texto libre, no siempre.
+
+**Segunda ejecución (13 de diciembre de 2026): otra vez 4 de 4, $0.012.** En esta ocasión la pregunta 1 acertó a la primera (1 consulta en vez de 2). El modelo no se comporta igual en cada ejecución ni con `temperature=0`. Por eso una sola ejecución verde no demuestra nada y conviene repetir.
+
+**Problema encontrado: un corte de red tumbaba toda la evaluación.**
+
+- La primera vez que se ejecutó, el ordenador no tenía wifi. El error fue `getaddrinfo failed`: no se pudo resolver `api.deepseek.com`.
+- El cliente reintentó 3 veces y luego lanzó la excepción. Esa excepción paró el programa y se perdieron los resultados de las demás preguntas.
+- **Arreglo en la evaluación:** cada pregunta va dentro de un `try`.
+  - Un `APIError` (red o proveedor) se apunta como `ERROR` y se sigue con la siguiente pregunta. El JSON se guarda igualmente.
+  - Un `AuthenticationError` sí para todo, porque una clave mala falla en todas las preguntas.
+- **Arreglo en `agent.ask`:** un mensaje de una línea según el tipo de error (clave rechazada, sin conexión, error del proveedor) en vez de 150 líneas de traceback.
+- **Comprobado simulando el corte** con `LLM_BASE_URL=https://no-such-host.invalid` solo para esa ejecución: la evaluación mostró `ERROR` y guardó el JSON, y `ask` mostró el mensaje claro.
+- **La distinción importante:** un `ERROR` (no se pudo ejecutar) no es un `FAIL` (el agente se equivocó). Mezclarlos falsearía la medida de calidad.
+
+**Resultados en el repo:** los JSON de `evals/results/` se suben. Son la prueba de que el agente se evaluó y permiten comparar entre versiones del prompt. Solo contienen titulares y enlaces públicos.

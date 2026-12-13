@@ -1,7 +1,96 @@
 <!DOCTYPE html>
 <html lang="en">
-<head><meta charset="utf-8"><title>Fashion Brief</title></head>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Fashion Brief</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,400;9..40,500;9..40,600&family=Fraunces:ital,opsz,wght@0,9..144,500;0,9..144,600;1,9..144,500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
 <body>
-  <p>Fashion Brief API is running. The web page comes next; for now see the <a href="/docs">API docs</a>.</p>
+  <header class="masthead">
+    <div class="masthead-inner">
+      <div>
+        <h1 class="logo">Fashion <em>Brief</em></h1>
+        <p class="tagline">Weekly fashion intelligence, from the news to your team</p>
+      </div>
+      <div id="health" class="health" aria-live="polite">Loading…</div>
+    </div>
+    <nav class="tabs" role="tablist" aria-label="Sections">
+      <button class="tab active" role="tab" data-tab="ask" aria-selected="true">Ask</button>
+      <button class="tab" role="tab" data-tab="brief" aria-selected="false">Weekly brief</button>
+      <button class="tab" role="tab" data-tab="search" aria-selected="false">Search</button>
+      <button class="tab" role="tab" data-tab="costs" aria-selected="false">Costs</button>
+    </nav>
+  </header>
+
+  <main>
+    <!-- Ask -->
+    <section id="tab-ask" class="panel active" role="tabpanel">
+      <div class="card ask-card">
+        <h2>Ask about this week's fashion news</h2>
+        <p class="hint">The assistant looks up the articles and the numbers, and shows you each step.</p>
+        <form id="ask-form">
+          <textarea id="question" rows="2" maxlength="500"
+            placeholder="e.g. Which brands got the most coverage this week?"></textarea>
+          <div class="form-row">
+            <div class="chips" id="examples">
+              <button type="button" class="chip">Which brands got the most coverage this week?</button>
+              <button type="button" class="chip">List this week's collaborations</button>
+              <button type="button" class="chip">Any store openings?</button>
+              <button type="button" class="chip">Which colours appear most?</button>
+            </div>
+            <button type="submit" class="btn primary" id="ask-btn">Ask</button>
+          </div>
+        </form>
+      </div>
+      <div id="ask-steps" class="steps" hidden></div>
+      <article id="ask-answer" class="card answer prose" hidden></article>
+      <p id="ask-meta" class="meta" hidden></p>
+    </section>
+
+    <!-- Weekly brief -->
+    <section id="tab-brief" class="panel" role="tabpanel" hidden>
+      <div class="toolbar">
+        <label for="week-select">Week of</label>
+        <select id="week-select"></select>
+        <span class="spacer"></span>
+        <button class="btn ghost" id="brief-generate">Write this week's brief</button>
+      </div>
+      <p id="brief-status" class="notice" hidden></p>
+      <article id="brief-body" class="card brief prose"></article>
+    </section>
+
+    <!-- Search -->
+    <section id="tab-search" class="panel" role="tabpanel" hidden>
+      <form id="search-form" class="card search-card">
+        <h2>Search the articles</h2>
+        <div class="search-row">
+          <input id="search-input" type="search" maxlength="200" placeholder="e.g. sustainability, store opening, Paris">
+          <button type="submit" class="btn primary">Search</button>
+        </div>
+        <label class="check"><input type="checkbox" id="search-all"> Include articles that are not about fashion</label>
+      </form>
+      <div id="search-results" class="results"></div>
+    </section>
+
+    <!-- Costs -->
+    <section id="tab-costs" class="panel" role="tabpanel" hidden>
+      <div id="kpis" class="kpis"></div>
+      <div class="card">
+        <h2>Latest runs</h2>
+        <div class="table-wrap"><table id="runs-table" class="table"></table></div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    Fashion Brief · summaries and links to the original articles only ·
+    <a href="/docs">API docs</a>
+  </footer>
+
+  <script src="/static/app.js"></script>
 </body>
 </html>

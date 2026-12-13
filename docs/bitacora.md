@@ -1046,3 +1046,59 @@ Y en el navegador:
 **Sobre la clave de API:** está implementada pero desactivada (`APP_API_KEY` vacío), porque la API solo escucha en el propio ordenador. **Mejora para producción:** si se despliega en un servidor, activar la clave (o un login de verdad con OAuth/SSO de la empresa), servir solo por HTTPS y poner un límite de peticiones por minuto en `/ask` y `POST /briefs`, que son los que gastan.
 
 **`/docs` frente a la página web:** `/docs` es la vista de quien integra otro sistema (qué recibe y qué devuelve cada endpoint). La página web del paso 2 es la vista de quien lee el boletín y hace preguntas. Las dos usan la misma API.
+
+### Paso 2: la página web
+
+**Qué:** `app/static/` (`index.html`, `style.css`, `app.js`), servida por la misma API en http://127.0.0.1:8000. Tiene cuatro pestañas:
+
+| Pestaña | Qué hace | Endpoint |
+| --- | --- | --- |
+| Ask | Escribes una pregunta (o pulsas un ejemplo) y ves los pasos del agente en directo: "Searching the articles for…", "Querying the data" (con el SQL desplegable) y luego la respuesta formateada, con llamadas, tokens y coste | `POST /api/ask/stream` |
+| Weekly brief | Selector de semana y boletín formateado. Botón para escribir el de esta semana, que pide confirmación porque cuesta unos 2 céntimos | `GET/POST /api/briefs` |
+| Search | Búsqueda BM25, con resultados en tarjetas (medio, tipo, semana, título enlazado, resumen) | `GET /api/search` |
+| Costs | Cuatro cifras clave (gasto total, coste medio por pregunta y por boletín, ejecuciones que no salieron bien) y una tabla de las últimas ejecuciones | `GET /api/runs` |
+
+Arriba, un indicador de estado con los artículos, la última semana y la última ingesta (`/api/health`).
+
+**Diseño:**
+
+- **Tipografía:** *Fraunces* (serif editorial, como la de las revistas de moda) para los títulos y *DM Sans* para el texto. Se cargan de Google Fonts. Sin conexión, el navegador usa Georgia y la fuente del sistema.
+- **Colores:** fondo rosa muy suave (`#fcf6fa`), texto ciruela oscuro (`#2b1631`), acentos rosa frambuesa (`#d6457f`) y orquídea (`#7b3fa0`), y una cabecera con degradado de rosa a lila.
+- **Estados con icono y texto, no solo con color** (✓ OK, ✕ Error, ! Partial), para que se entiendan también con daltonismo.
+- **Costes sin gráficos:** cuatro cifras clave bastan; un gráfico no aportaría nada con tan pocos datos.
+
+**Por qué así:**
+
+- **HTML, CSS y JavaScript sin frameworks ni compilación.** Son tres ficheros que sirve FastAPI, sin Node, npm ni React. La página es solo un cliente de la API.
+- **El texto del LLM no se mete en la página tal cual.** Es texto que no controlamos: un artículo podría llevar HTML o JavaScript malicioso que el modelo repitiera en su respuesta, y mostrarlo directamente lo ejecutaría en el navegador. Esto se llama XSS. Por eso `app.js` tiene su propio renderizador de Markdown:
+  1. **Primero escapa todo** (`<` pasa a ser `&lt;`...).
+  2. Después convierte solo un subconjunto de Markdown: encabezados, listas, negrita, cursiva, tablas y separadores.
+  3. **Solo acepta enlaces `http(s)://`**, nunca `javascript:`. Se abren en otra pestaña con `rel="noopener noreferrer"`.
+  - El SQL y los resultados se insertan con `textContent`, que nunca interpreta HTML.
+- **Server-Sent Events leídos con `fetch`.** El `EventSource` del navegador solo admite `GET`, y la pregunta va en un `POST`, así que `app.js` lee el flujo a trozos y separa los eventos por líneas en blanco.
+- **Confirmación sin ventanas emergentes.** El botón de escribir el boletín cambia a "Confirm · about $0.02" durante 5 segundos. No usa `confirm()`, que bloquea la página.
+- **Si la API tuviera clave, la página la pediría** y la guardaría solo en ese navegador (`localStorage`).
+
+**Cambio en la API:** `/api/runs` devuelve ahora un campo `detail` legible según el tipo de ejecución:
+
+- la pregunta;
+- "Week of …" para un boletín;
+- "5 of 5 questions passed" para una evaluación;
+- "N articles tagged, M failed" para un etiquetado;
+- o el mensaje de error si lo hubo.
+
+**Revisión visual:** hice capturas de las pestañas con Edge en modo *headless* (`msedge --headless --screenshot`) antes de dártela. Así encontré que en la tabla de costes se partían en dos líneas la fecha, el tipo y la duración, y que los boletines y evaluaciones no tenían detalle. Las dos cosas están corregidas.
+
+**Cómo probarlo:**
+
+```powershell
+python -m app
+```
+
+Abre http://127.0.0.1:8000. Haz una pregunta en Ask y mira los pasos, lee el boletín, busca "store opening" y mira los costes.
+
+**Conceptos:**
+
+- **XSS (Cross-Site Scripting):** que un texto controlado por otro acabe ejecutándose como código en tu página. Se evita escapando antes de mostrar.
+- **Cliente fino:** una interfaz sin lógica de negocio propia, que solo llama a la API y muestra lo que recibe.
+- **Accesibilidad:** que la información no dependa solo del color, que haya foco visible al navegar con el teclado y que las pestañas tengan roles ARIA.

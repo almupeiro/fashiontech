@@ -267,7 +267,15 @@ def runs(limit: int = Query(default=20, ge=1, le=200)) -> dict:
     latest = read_rows("""
         select run_id, run_type, status, started_at, round(duration_s, 1) as duration_s, model,
                llm_calls, prompt_tokens, cached_tokens, completion_tokens, cost_usd, error,
-               json_extract_string(details, '$.question') as question
+               json_extract_string(details, '$.question') as question,
+               coalesce(error, case run_type
+                   when 'agent_question' then json_extract_string(details, '$.question')
+                   when 'brief' then 'Week of ' || json_extract_string(details, '$.week')
+                   when 'eval' then json_extract_string(details, '$.passed') || ' of '
+                                    || json_extract_string(details, '$.total') || ' questions passed'
+                   when 'tag' then json_extract_string(details, '$.tagged') || ' articles tagged, '
+                                   || json_extract_string(details, '$.failed') || ' failed'
+               end) as detail
         from ops.runs order by started_at desc limit ?
     """, [limit])
     totals = read_rows("""

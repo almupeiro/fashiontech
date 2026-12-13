@@ -15,3 +15,6 @@ target/
 dbt_packages/
 logs/
 .user.yml
+
+# Hoja de etiquetado: lleva texto de los medios, se queda en local
+evals/labels/

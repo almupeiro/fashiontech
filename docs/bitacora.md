@@ -1184,3 +1184,104 @@ Abre http://127.0.0.1:8000. Pasa el ratón por los colores y las barras, haz cli
 Se muestran como **recortes pegados en un moodboard**: con marco de papel, ligeramente girados, con una tira de cinta adhesiva y un pie escrito ("Magnolia, 1949"). Se recolocan al pasar el ratón. Créditos y licencias en `app/static/img/CREDITS.md` y al pie de la página.
 
 Se descartaron fotos en las que se leía una marca (Vogue, Prada, Jacquemus, el logo del fondo de una pasarela).
+
+### Paso 4: evaluación del etiquetado (1/2: la hoja)
+
+**Qué:** comparar las etiquetas del modelo con las de una persona en 30 artículos. Esas etiquetas humanas son el *gold standard*. Se evalúan `is_fashion`, `news_type` y `brands`.
+
+**Decisiones:**
+
+- **Solo tres campos.** `is_fashion` decide qué entra en el boletín y en los gráficos, `news_type` decide la sección, y `brands` alimenta los rankings, el agente y el boletín. Colores, materiales y región aparecen poco y alargarían el etiquetado.
+- **A ciegas.** La hoja tiene el título y el texto original del medio, nunca las etiquetas ni el resumen del modelo. Si quien etiqueta ve la respuesta del modelo, tiende a darle la razón (*sesgo de anclaje*) y la evaluación sale inflada.
+- **Muestra aleatoria estratificada por medio:** cada medio aporta su parte proporcional de los 30 (18 FashionUnited, 6 Hypebeast, 3 WWD, 3 Highsnobiety).
+  - El reparto usa el *método del mayor resto*: primero la parte entera de cada uno, y los que sobran para los decimales más altos.
+  - **Semilla fija:** siempre salen los mismos 30 artículos.
+  - **No se elige según lo que dijo el modelo.** Por ejemplo, "5 de cada tipo de noticia" mediría sobre una muestra que el propio modelo ha elegido.
+- **La misma información que el modelo:** se etiqueta solo con el título y el resumen del RSS, sin abrir el artículo. El modelo etiquetó con eso mismo (`tagging/tag_articles.py`), así que leer el artículo completo daría ventaja a la persona y no mediría al modelo. Surgió porque FashionUnited pide suscripción para leer los artículos. Cuando el texto no basta, se anota `texto insuficiente` y luego se ve si esos casos explican desacuerdos.
+- **Hueco encontrado al etiquetar: ¿los grupos (LVMH, Kering) son marcas?** La definición de `brands` en el esquema habla de "brands, labels, designers' houses or retailers" y no menciona los grupos. El modelo los incluye (LVMH y Kering salen en el ranking), pero por intuición, no por regla. Se decide que **sí cuentan**: para seguir la cobertura de la moda, una compra de Kering es una noticia sobre Kering. La guía lo dice explícitamente. **Mejora pendiente:** añadirlo a la descripción del campo en `tagging/schema.py` (versión 3 del esquema), para que la regla no dependa de la intuición del modelo. Es lo que debe hacer una evaluación: sacar a la luz ambigüedades de la especificación, no solo errores del modelo.
+- **La misma vara de medir:** `evals/labelling_guide.md` repite en español las definiciones que el modelo tiene en `tagging/schema.py`.
+- **La hoja no se sube a GitHub** (`evals/labels/` está en `.gitignore`), porque contiene texto de los medios. Al repo solo irán las etiquetas.
+- **CSV con `;` y BOM:** así el Excel en español lo abre directamente en columnas y con los acentos bien.
+- **El script se niega a sobrescribir la hoja si ya existe,** para que una segunda ejecución no borre una hora de trabajo a mano.
+- **Descartado:** comparar con un clasificador *zero-shot* de Hugging Face. Exige instalar PyTorch (unos 2 GB) para un resultado secundario. Queda como idea futura.
+
+**Ficheros:**
+
+- `evals/tagging_sample.py`
+- `evals/labelling_guide.md`
+- `tests/test_tagging_sample.py` (3 tests)
+
+**Cómo probarlo:**
+
+```powershell
+python -m evals.tagging_sample   # crea evals/labels/to_label.csv; la segunda vez se niega a sobrescribirlo
+python -m pytest -q              # 85 tests
+```
+
+**Conceptos:**
+
+- **Gold standard:** etiquetas de referencia hechas por personas, contra las que se mide un modelo.
+- **Muestreo estratificado:** muestrear dentro de cada grupo, para que la muestra tenga las mismas proporciones que la población.
+- **Sesgo de anclaje:** la primera cifra o respuesta que ves condiciona tu juicio.
+
+### Paso 4: evaluación del etiquetado (2/2: la comparación)
+
+**Qué:** `evals/tagging_eval.py` compara las 30 etiquetas hechas a mano con las del modelo. Guarda las etiquetas (sin el texto de los medios) en `evals/tagging_gold.csv`, que sí va al repo. Imprime y guarda un JSON en `evals/results/tagging_<fecha>.json` con las métricas y la lista de desacuerdos.
+
+**Decisiones:**
+
+- **`is_fashion` se mide sobre los 30 artículos.** `news_type` y `brands`, solo sobre los que la persona marcó como moda, que es lo que usa el boletín. En una noticia de LEGO no se etiquetaron marcas, así que contarlas castigaría al modelo injustamente.
+- **Intervalo de Wilson al 95%.** Con 30 casos, "30/30" no significa 100%: significa "probablemente más del 89%". Wilson funciona bien con muestras pequeñas y no se sale de [0, 1], a diferencia de la fórmula de p ± 1,96·error típico.
+- **Referencia de la clase mayoritaria:** el acierto que tendría alguien que siempre responde la etiqueta más frecuente. Un 86% solo impresiona si esa referencia está muy por debajo (aquí, entre el 27% y el 36%).
+- **Marcas con precisión y recall micro:** se juntan todos los pares (artículo, marca) y se cuentan los aciertos. La precisión dice cuántas de las marcas del modelo son correctas; el recall, cuántas de las humanas encuentra.
+- **Normalización de nombres antes de comparar:** minúsculas, sin puntos ni símbolos, `&` = "and", y sin "Group" al final. Así "J.Crew" = "JCrew", "66°North" = "66north" y "Tendam Group" = "Tendam". "adidas Originals" frente a "adidas" se deja como desacuerdo, porque es una sub-línea y no la misma etiqueta.
+- **El script no adivina:** si a una noticia de moda le falta `news_type` o hay un valor desconocido, se para y dice en qué fila.
+
+**Resultados, en dos pasadas:**
+
+| | Primera pasada | Tras revisar |
+| --- | --- | --- |
+| `is_fashion` (30) | 30/30 = 100% (IC 89–100%) | 30/30 = 100% (IC 89–100%) |
+| `news_type` (22 de moda) | 19/22 = 86% (IC 67–95%) | 22/22 = 100% (IC 85–100%) |
+| `brands`: precisión / recall / F1 | 73% / 91% / 81% | 86% / 95% / 90% |
+| Referencia `news_type` | "siempre collaboration" 27% | "siempre business" 36% |
+
+**La revisión, y por qué se informan las dos pasadas.** Se revisaron los 9 desacuerdos de la primera pasada con la guía en la mano:
+
+- **Errores humanos, que se corrigieron en la hoja:**
+  - Las marcas del diseñador Alexander van Slobbe (Orson plus Bodil, So, Hacked By_) y las tiendas Macy's y Bloomingdale's se habían pasado por alto.
+  - Stitch Fix ("Q1 revenue falls") es `business`, porque son resultados.
+  - Snipes ("to Open South Bronx Flagship") es `business`, porque es una apertura de tienda.
+  - Polonia (precios de ropa y calzado) se decidió `business`.
+- **Errores del modelo** (siguen en la segunda pasada):
+  - Mete como marcas a un fondo (Sycamore Partners), a una empresa que no es de moda (Upbound Group), a un inversor (2PointZero), a un museo (The Hip Hop Museum) y a una persona (Jasper Morrison).
+  - No detecta Giuseppe Buccinnà.
+  - Su punto débil es la **precisión en marcas**: confunde "empresa nombrada" con "marca de moda".
+
+Revisar solo los desacuerdos sesga el resultado a favor del modelo: las coincidencias no se revisan y también podrían ser errores compartidos. Por eso se publican las dos cifras: la primera pasada es el límite inferior honesto y la segunda, la medición tras adjudicar.
+
+**Mejoras pendientes (esquema v3):**
+
+- En la descripción de `brands` en `tagging/schema.py`: incluir los grupos y excluir fondos, bancos, inversores, instituciones y personas.
+- Después, volver a etiquetar y repetir esta evaluación.
+
+**Ficheros:**
+
+- `evals/tagging_eval.py`
+- `evals/tagging_gold.csv`
+- `evals/results/tagging_20261213T193555Z.json` (primera pasada)
+- `evals/results/tagging_20261213T193922Z.json` (tras revisar)
+- `tests/test_tagging_eval.py` (6 tests)
+
+**Cómo probarlo:**
+
+```powershell
+python -m evals.tagging_eval   # sin la hoja local, lee evals/tagging_gold.csv
+python -m pytest -q
+```
+
+**Conceptos:**
+
+- **Intervalo de Wilson:** intervalo de confianza para una proporción, fiable con muestras pequeñas y con proporciones cercanas a 0 o a 1.
+- **Precisión y recall:** la precisión mide cuánto de lo que dice el modelo es correcto; el recall, cuánto de lo correcto encuentra.
+- **Adjudicación:** revisar los desacuerdos para decidir quién tenía razón. Mejora las etiquetas, pero si solo se revisan los desacuerdos, favorece al modelo.

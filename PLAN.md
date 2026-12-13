@@ -144,7 +144,7 @@ Quality check: 30 articles are labelled by hand in `evals/`, and the model's tag
 - [ ] API, web page, evaluation on the 30 labelled articles, and a README with an architecture diagram.
   - [x] FastAPI service: ask (with streaming), search, briefs, trends, runs; process-wide DuckDB lock
   - [x] Web page: weekly dashboard with charts and licensed mood photos, ask, brief, search, costs
-  - [ ] Tagging evaluation on 30 hand-labelled articles
+  - [x] Tagging evaluation on 30 hand-labelled articles: is_fashion 30/30, news_type 19/22 first pass (22/22 after reviewing disagreements), brands precision 73%→86%, recall 91%→95%. Weak spot: the model tags funds, investors and people as brands (schema v3 fix pending).
   - [ ] README with architecture diagram
 
 ## Changes from the original plan

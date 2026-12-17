@@ -1,0 +1,128 @@
+{
+  "articles": 30,
+  "missing_in_model": [],
+  "is_fashion": {
+    "n": 30,
+    "correct": 30,
+    "accuracy": 1.0,
+    "ci95": [
+      0.886,
+      1.0
+    ],
+    "baseline": {
+      "always": true,
+      "accuracy": 0.7333333333333333
+    },
+    "errors": {}
+  },
+  "news_type": {
+    "n": 22,
+    "correct": 22,
+    "accuracy": 1.0,
+    "ci95": [
+      0.851,
+      1.0
+    ],
+    "baseline": {
+      "always": "business",
+      "accuracy": 0.36363636363636365
+    },
+    "confusion": {
+      "business": {
+        "business": 8
+      },
+      "collaboration": {
+        "collaboration": 5
+      },
+      "launch": {
+        "launch": 5
+      },
+      "other": {
+        "other": 3
+      },
+      "runway": {
+        "runway": 1
+      }
+    }
+  },
+  "brands": {
+    "articles": 22,
+    "true_pos": 38,
+    "false_pos": 6,
+    "false_neg": 2,
+    "precision": 0.8636363636363636,
+    "recall": 0.95,
+    "f1": 0.9047619047619048
+  },
+  "disagreements": [
+    {
+      "article_id": "6677eac119ffd11f",
+      "title": "Snipes to Open South Bronx Flagship With Access to The Hip Hop Museum",
+      "notes": "i need more info because i don't know what this article is about, it justs talk about the some retailer partnering with a cultural institution, but i would say it is about fashion",
+      "brands": {
+        "missed": [],
+        "extra": [
+          "The Hip Hop Museum"
+        ]
+      }
+    },
+    {
+      "article_id": "aa36f20aca536213",
+      "title": "Vera Bradley appoints former Chico's FAS CEO Molly Langenstein to board",
+      "notes": "This one I'm not quite sure it's fashion but it is fashion-related because basically talks about Vera Bradley owner of the firm pointing other CEO from another brand to its board of directors",
+      "brands": {
+        "missed": [],
+        "extra": [
+          "Sycamore Partners",
+          "Upbound Group"
+        ]
+      }
+    },
+    {
+      "article_id": "edc890d6cb355d29",
+      "title": "Jins and Jasper Morrison reunite for titanium eyewear collection",
+      "notes": "",
+      "brands": {
+        "missed": [],
+        "extra": [
+          "Jasper Morrison"
+        ]
+      }
+    },
+    {
+      "article_id": "303744ae54b63603",
+      "title": "adidas Originals' Holiday 2026 Pet Collection Means Matching Fits for You and Your Dog",
+      "notes": "",
+      "brands": {
+        "missed": [
+          "adidas"
+        ],
+        "extra": [
+          "adidas Originals"
+        ]
+      }
+    },
+    {
+      "article_id": "409df99ee309c016",
+      "title": "Italy and Spain strengthen fashion ties with runway event in Madrid",
+      "notes": "",
+      "brands": {
+        "missed": [
+          "Giuseppe Buccinnà"
+        ],
+        "extra": []
+      }
+    },
+    {
+      "article_id": "f2faef310949af6b",
+      "title": "Tendam Group acquires 65 percent of Spanish brand Silbon",
+      "notes": "",
+      "brands": {
+        "missed": [],
+        "extra": [
+          "2PointZero"
+        ]
+      }
+    }
+  ]
+}

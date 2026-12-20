@@ -1299,3 +1299,100 @@ python -m pytest -q
 - **Limitaciones explícitas:** solo resúmenes del RSS, dos semanas de datos, DuckDB con un solo escritor. También qué cambiaría en un despliegue compartido: Postgres o un warehouse, un orquestador y autenticación.
 
 **Cómo probarlo:** en VS Code, abre `README.md` y pulsa `Ctrl+Shift+V` (vista previa). El diagrama Mermaid puede necesitar la extensión "Markdown Preview Mermaid Support". En GitHub se ve sin hacer nada, después del push.
+
+---
+
+## Hito 7: de proyecto a producto
+
+El objetivo es que el sistema funcione solo, aguante fallos de red y mejore lo que midió la evaluación. Hay tres fases:
+
+- **A.** Datos al día.
+- **B.** Que "Ask" no se cuelgue.
+- **C.** Las mejoras pendientes: esquema v3 de marcas, tope de gasto, agrupar noticias en historias.
+
+### El problema que lo dispara: ocho días sin datos
+
+El 20 de diciembre la web seguía enseñando la semana del 7. Desde el 12 nadie había ejecutado el pipeline, porque todo se lanzaba a mano. Al mirar qué conservaban los feeds ese día:
+
+| Feed | Artículos | Llega hasta |
+| --- | --- | --- |
+| FashionUnited | 100 | 14 dic (6 días) |
+| WWD | 10 | ~1 día |
+| Hypebeast | 20 | ~15 horas |
+| Highsnobiety | 10 | ~1 día |
+
+Se recuperó casi toda la semana del 14 de FashionUnited (140 artículos en total, etiquetados por $0.027). Lo que WWD, Hypebeast y Highsnobiety publicaron entre el 12 y el 19 **se perdió**: un feed RSS es una ventana que se mueve, no un archivo. Es la confirmación práctica de la lección del hito 1, y la razón de automatizar.
+
+**¿Cada cuánto hay que refrescar?**
+
+| Qué | Cada cuánto | Por qué |
+| --- | --- | --- |
+| Ingesta + etiquetado + dbt | Cada 4 horas | El feed más corto guarda unas 15-24 horas. Cada 4 horas deja margen aunque falle una ejecución |
+| Boletín | Una vez por semana cerrada | Resume de lunes a domingo, así que se escribe el lunes, cuando la semana ha terminado |
+| Web | Por defecto, la última semana completa | La semana en curso está a medias (fase A, paso 3) |
+
+### Paso 1: un solo comando, `python -m ops.refresh`
+
+**Qué:**
+
+- `ops/refresh.py` encadena ingesta → etiquetado → `dbt build` y, si toca, el boletín.
+- `tests/test_refresh.py` tiene 4 tests.
+
+**Decisiones:**
+
+- **Cada paso es el mismo comando que se escribe a mano, en su propio proceso** (`subprocess`). Se comporta igual que en la terminal, cada paso registra su propia fila en `ops.runs` y dbt, que es un programa aparte, no necesita trato especial. El refresco se registra también, como `refresh`, con el resultado de cada paso.
+- **Coste 0 en la fila `refresh`.** El etiquetado y el boletín ya registran su coste. Sumarlo también aquí lo contaría dos veces.
+- **Si un paso falla, se paran los siguientes.** Un boletín sobre tablas viejas no merece pagarse.
+- **Sin reintentos.** Todos los pasos son idempotentes: la siguiente ejecución programada recupera lo que faltó. Es la ventaja de haber diseñado así la ingesta y el etiquetado desde el principio.
+- **El boletín se escribe "cuando falta", no "los lunes".** Es para la última semana completa (lunes a domingo), si tiene artículos de moda y si `briefs/<semana>.md` no existe. Si el portátil estaba apagado el lunes, se escribe el martes. Y no se repite, porque el fichero ya existe.
+- **Un tiempo máximo de 30 minutos por paso.** Un paso colgado no puede bloquear las siguientes ejecuciones.
+- **Log en `logs/refresh.log`.** Una tarea programada no tiene consola; el fichero es la única forma de ver qué pasó. `logs/` ya estaba en `.gitignore`.
+- **Código de salida 1 si falla algo.** El Programador de tareas de Windows lo muestra como ejecución fallida.
+
+**Cómo probarlo:**
+
+```powershell
+python -m ops.refresh      # unos 15 s si no hay nada nuevo
+Get-Content logs\refresh.log -Tail 20
+python -m ops.runs         # aparece una fila "refresh"
+python -m pytest -q        # 95 tests
+```
+
+**Conceptos:**
+
+- **Orquestación:** decidir el orden de los pasos, qué pasa si uno falla y cuándo se ejecuta cada uno. Aquí lo hace un script; en producción, una herramienta como Airflow, Dagster o Prefect.
+- **Idempotencia como estrategia de recuperación:** si repetir un paso no hace daño, recuperarse de un fallo es tan simple como volver a ejecutarlo.
+
+### Paso 2: programarlo cada 6 horas (solución provisional)
+
+**Qué:** `scripts/schedule_refresh.ps1` crea en el Programador de tareas de Windows la tarea "Fashion Brief refresh", que lanza `python -m ops.refresh` a las 02:00, 08:00, 14:00 y 20:00. Con `-Remove`, la borra.
+
+**Decisiones:**
+
+- **Cada 6 horas, no cada 4.** Al principio se propuso cada 4, y la pregunta fue si eso no gastaría mucho. No, porque **la frecuencia no cambia el coste**:
+  - la ingesta y dbt son gratis;
+  - cada artículo se etiqueta una sola vez, cuando aparece por primera vez;
+  - 50 artículos al día cuestan lo mismo en 6 tandas que en una, unos $0.01 al día.
+
+  Lo que limita es lo contrario, no perder artículos. El feed más corto (Hypebeast) guarda unas 15 horas. Cada 6 horas, aunque falle una ejecución (12 horas), no se pierde nada; cada 12, sí.
+- **Recuperar las ejecuciones perdidas** (`-StartWhenAvailable`): si el portátil estaba suspendido a la hora prevista, se ejecuta en cuanto se pueda.
+- **Nunca dos a la vez** (`-MultipleInstances IgnoreNew`). DuckDB solo admite un proceso escribiendo.
+- **Solo con la sesión iniciada** (`-LogonType Interactive`). No se guarda la contraseña de Windows, que es lo prudente en un portátil de empresa. La contrapartida: con la sesión cerrada o el portátil apagado, no se ejecuta.
+- **Sin ventanas:** `pythonw.exe` no abre consola, y cada paso se lanza con `CREATE_NO_WINDOW`. Sin esto, cada 6 horas aparecerían ventanas negras.
+- **El script está en el repo:** la tarea se puede volver a crear igual en otro ordenador, y se ve qué hace sin abrir el Programador de tareas.
+- **Es provisional.** Con el portátil apagado seguirá habiendo huecos. La solución de verdad es un servidor pequeño siempre encendido (un VPS de 4-6 € al mes) con el mismo `ops.refresh` lanzado por `cron`. El script no cambia, solo quién lo lanza.
+
+**Comprobado:** lanzada a mano con `Start-ScheduledTask`, resultado 0 y el log completo en `logs/refresh.log`.
+
+**Cómo probarlo:**
+
+```powershell
+Get-ScheduledTaskInfo -TaskName "Fashion Brief refresh"   # LastTaskResult 0 = bien; NextRunTime
+Start-ScheduledTask -TaskName "Fashion Brief refresh"     # lanzarla ahora
+Get-Content logs\refresh.log -Tail 20
+```
+
+**Conceptos:**
+
+- **Programador de tareas de Windows:** el equivalente de `cron` en Linux.
+- **Código de salida:** 0 significa "bien" y cualquier otro número, "error". El Programador de tareas lo muestra en `LastTaskResult`.

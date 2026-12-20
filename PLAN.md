@@ -146,6 +146,13 @@ Quality check: 30 articles are labelled by hand in `evals/`, and the model's tag
   - [x] Web page: weekly dashboard with charts and licensed mood photos, ask, brief, search, costs
   - [x] Tagging evaluation on 30 hand-labelled articles: is_fashion 30/30, news_type 19/22 first pass (22/22 after reviewing disagreements), brands precision 73%→86%, recall 91%→95%. Weak spot: the model tags funds, investors and people as brands (schema v3 fix pending).
   - [x] README with architecture diagram (Mermaid, rendered by GitHub)
+- [ ] From project to product: runs on its own, survives network problems, improves what the eval measured.
+  - [ ] A. Fresh data: `python -m ops.refresh` (ingest, tag, dbt, brief when due); scheduled every 6 hours; the page shows the last complete week and how fresh the data is
+    - [x] `ops.refresh` orchestrator, logged in `ops.runs` and `logs/refresh.log`
+    - [x] Windows Task Scheduler every 6 hours (`scripts/schedule_refresh.ps1`; temporary, a small server later). Frequency does not change cost: each article is tagged once
+    - [ ] Page: last complete week by default, current week marked "in progress", freshness warning
+  - [ ] B. Robust Ask: no connection reuse for the stream, heartbeat, client timeout and clear errors, SQL time limit
+  - [ ] C. Schema v3 for brands and re-run the eval; daily budget cap and rate limit; story clustering; one place for the schema version
 
 ## Changes from the original plan
 

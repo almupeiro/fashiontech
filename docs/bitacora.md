@@ -1396,3 +1396,113 @@ Get-Content logs\refresh.log -Tail 20
 
 - **Programador de tareas de Windows:** el equivalente de `cron` en Linux.
 - **Código de salida:** 0 significa "bien" y cualquier otro número, "error". El Programador de tareas lo muestra en `LastTaskResult`.
+
+### Paso 3: la web sabe qué semana es y cómo de frescos son los datos
+
+**Qué:**
+
+- **API.** `/api/trends` marca cada semana como completa o no (`complete`) y elige por sí misma la semana por defecto. `/api/health` devuelve `hours_since_ingest`.
+- **Página.**
+  - La semana en curso sale como "in progress" en el selector y como "so far" en la cabecera, con un aviso: "the counts cover Monday to today".
+  - La cabecera dice "updated 3 h ago". Si pasan más de 24 horas, se pone en rojo: "is the scheduled refresh running?".
+- 3 tests nuevos (97 en total).
+
+**Decisiones:**
+
+- **Qué semana se abre por defecto:** la más reciente que esté completa o que, aun en curso, tenga al menos 50 artículos de moda.
+  - El lunes la semana nueva tiene un puñado de artículos, así que la página abre en la anterior.
+  - Hacia el miércoles ya tiene bastantes y pasa a ser la de por defecto.
+  - Cambia lo que se propuso al principio del hito ("siempre la última completa"). El domingo 20 eso habría vuelto a enseñar la semana del 7, que era justo la queja. Una semana en curso con 129 artículos sí dice algo, siempre que se avise de que está a medias.
+- **El umbral de 50 es el mismo que ya avisaba de "semana con pocos artículos".** Un solo criterio de "suficiente" en toda la página.
+- **"Completa" la calcula la API, no la página,** con una función `today()` que los tests pueden sustituir. Así se prueban un lunes y un jueves sin esperar a que lo sean.
+- **La antigüedad de los datos también la calcula la API** (`now()` en DuckDB). El reloj del navegador puede estar mal. Y la API es el contrato: otro cliente, como un bot de Slack, puede usar el mismo dato para avisar.
+- **El aviso rojo sugiere la causa probable.** "Updated 3 days ago" solo informa; "is the scheduled refresh running?" dice qué revisar.
+
+**Problema encontrado al mirar la captura:** con los datos nuevos, Beige, Khaki, Olive y Plum salían con un gris de relleno. La tabla de colores era una lista fija, y el modelo nombra los colores libremente ("tomato red", "earth brown", "soft pink": 65 nombres distintos). Ahora:
+
+- la tabla tiene los colores de moda más comunes;
+- si un nombre no está, se usa el color básico que contenga, empezando por la última palabra ("tomato red" → rojo, "blue-green" → verde);
+- si ni así, la muestra sale **rayada**, para que nunca pase por un gris de verdad.
+
+Es el mismo principio de los gráficos honestos: un color inventado es un dato falso.
+
+**Cómo probarlo:** reinicia `python -m app` y abre la web.
+
+- Sale la semana del 14, "so far", con el aviso.
+- En el selector, la del 14 pone "in progress" y la del 7 no.
+- Arriba pone "updated … ago" en gris.
+
+**Conceptos:**
+
+- **Frescura de los datos (*data freshness*):** cuánto hace que llegó el último dato. Es lo primero que debe ver quien usa un dashboard, porque unos datos viejos con buena pinta engañan.
+- **Inyectar el reloj:** no llamar a `date.today()` en medio del código, sino a una función que los tests pueden sustituir. Es la forma estándar de probar código que depende de la fecha.
+
+**Problemas encontrados al probarlo la usuaria:**
+
+0. **El verdadero intermediario: el túnel de VS Code.** La usuaria abría la app con `Ctrl+clic` en la pestaña **Ports** de VS Code. En VS Code local eso crea un *dev tunnel* (`code-tunnel.exe`) que pasa por los servidores de Microsoft, en vez de ir a `http://127.0.0.1:8000`. Esto explica a la vez tres cosas:
+   - **las IPs públicas con `:0` del log.** Eran su propia IP vista desde internet, reenviada en `X-Forwarded-For`, y por eso cambió al pasar de la oficina a casa;
+   - **las respuestas en streaming de "Ask" que se colgaban** al cruzar internet;
+   - **la página vieja.** Es otro origen, con su propia caché.
+
+   El primer diagnóstico culpaba a FortiClient, que estaba instalado. Era una buena sospecha, pero equivocada: lo que lo resolvió fue comparar los dos caminos (por `127.0.0.1` todo iba bien, por Ports no). Además, mientras el puerto esté reenviado, **la app es accesible desde internet**, y `APP_API_KEY` está vacío. **Regla:** abrir siempre con `http://127.0.0.1:8000` y quitar el reenvío en Ports.
+1. **Su navegador seguía usando el `app.js` viejo.** La semana del 14 sí salía (la elige la API), pero nada de lo que hace la página: ni "in progress", ni "updated … ago", ni los colores nuevos.
+   - **Causa:** el servidor no enviaba la cabecera `Cache-Control`, y sin ella el navegador decide por su cuenta cuánto tiempo guardar un fichero.
+   - **Arreglo:** un *middleware* añade `Cache-Control: no-cache` a la página y a sus ficheros. Significa "pregunta siempre antes de usar tu copia". Si el fichero no ha cambiado, el servidor contesta un 304 vacío gracias al `ETag`, así que no cuesta casi nada.
+   - Las respuestas de `/api/` no se tocan.
+   - Hay que recargar una vez con `Ctrl+F5`, porque la copia vieja no llevaba esa cabecera.
+2. **El boletín seguía siendo el del 7, y era correcto:** el de la semana del 14 no puede existir hasta que la semana acabe. Pero parecía una página sin actualizar. Ahora la pestaña lo explica: "The brief for the week of 14 Dec will be written when the week ends, on Monday 21 Dec".
+3. **El botón "Write this week's brief" habría escrito el boletín de una semana a medias.** Además, como el refresco programado solo escribe el boletín si falta el fichero, nunca se habría escrito el de la semana completa.
+   - **Arreglo:** el botón pasa a ser "Write last week's brief". La API escribe por defecto el de la última semana completa y rechaza con un 422 una semana que no ha terminado, antes de llamar al LLM.
+   - El comando `python -m brief.weekly --week` sigue permitiéndolo, para pruebas a mano.
+4. **Detalle de zona horaria:** para escribir "Monday 21 Dec" no vale `toISOString().slice(0, 10)`. En España, la medianoche del lunes 21 es todavía el domingo 20 a las 23:00 en UTC, y saldría "20 Dec".
+
+**Conceptos:**
+
+- **Caché HTTP:** `no-cache` no significa "no guardar", sino "guardar, pero comprobar antes de usarlo". `no-store` es "no guardar nunca". El `ETag` es la huella del fichero con la que el servidor responde "no ha cambiado" (304).
+
+**Colores (22 dic):** al cargar 74 noticias nuevas aparecieron 9 colores que la página no conocía: taupe, ecru, vermilion, coffee, "new slate", "dark obsidian"… Se añadieron, junto con unos 20 colores habituales en moda (mint, coral, mustard, terracotta…), para que cada semana nueva no traiga muestras rayadas. Para comprobarlo hay un script que aplica la misma lógica que `colourHex` a todos los colores del almacén: 76 de 76 tienen color. **Límite conocido:** la lista es manual. A largo plazo, lo robusto sería que el LLM devuelva también un color básico normalizado al etiquetar (en el esquema v3).
+
+**El refresco falló el 21 y el 22, y no escribió el boletín:** la tarea se lanzaba nada más despertar el portátil, antes de que se conectara la Wi-Fi. No se pudo resolver ningún nombre (ni las 4 webs de noticias ni DeepSeek). Además, la descarga decía "ok" aunque hubieran fallado las 4 fuentes. Se recuperó lanzando el refresco a mano: 74 noticias y el boletín de la semana del 14.
+
+### Fase B: que "Ask" funcione también a través de un túnel
+
+**El contexto:** la usuaria quiere seguir usando el reenvío de puertos de VS Code (un *dev tunnel*) para abrir la app desde otros dispositivos. La visibilidad es **Private**: solo entra quien inicia sesión con su cuenta. Así que el objetivo no es evitar el túnel, sino que la app funcione bien a través de él. Es el caso real de cualquier integración: entre el cliente y el servidor casi siempre hay algo (un proxy, un balanceador, un CDN).
+
+**Qué y por qué:**
+
+| Cambio | Dónde | Por qué |
+| --- | --- | --- |
+| **Tiempo máximo por consulta SQL** (20 s): un `threading.Timer` llama a `con.interrupt()` | `agent/warehouse.py` | Una consulta carísima del modelo, como un producto cartesiano enorme, retenía `DB_LOCK` y congelaba toda la API. Ahora se corta, y el agente recibe un texto que le dice cómo abaratarla. Era la limitación conocida del hito 4 |
+| **Latido:** el agente corre en un hilo; si pasan 10 s sin eventos, se envía `: ping` | `app/api.py` (`with_heartbeat`) | Entre dos pasos el modelo puede pensar 10-20 s en silencio, y un túnel o proxy puede dar por muerta una conexión callada. Las líneas que empiezan por `:` son comentarios del estándar SSE: el cliente las ignora |
+| **`: connected` nada más empezar** | `app/api.py` | Algunos intermediarios no pasan nada hasta recibir los primeros bytes. Así la conexión arranca de inmediato |
+| **`Cache-Control: no-transform` y `X-Accel-Buffering: no`** | `app/api.py` | Piden a los intermediarios que no compriman ni retengan la respuesta hasta el final. Comprimir o almacenar un stream rompe el "en directo" |
+| **Vigilancia del silencio en la página:** 45 s sin recibir nada (ni latidos) → cortar | `app.js` | Con un latido cada 10 s, 45 s de silencio significan que la conexión está rota, no que el modelo piense |
+| **Plan B sin streaming:** si el stream se rompe antes de la respuesta, se repite la pregunta en `POST /api/ask` | `app.js` | Una respuesta normal, de una pieza, pasa mejor por cualquier intermediario. Se pierden los pasos en directo, pero llega la respuesta. Se avisa de ello en pantalla |
+| **No repetir si el servidor dijo que no** (4xx: falta la clave, pregunta inválida) | `app.js` | Repetir no cambiaría nada y gastaría una llamada |
+| **Errores legibles:** el motivo se lee como texto aunque el cuerpo venga vacío o no sea JSON | `app.js` | Antes, un 502 vacío de un intermediario daba "Unexpected end of JSON input". Ahora: "Server error (502)", "It took too long…" o "Could not reach the server…" |
+| **`max_tokens=4000`** en cada respuesta del agente | `agent/graph.py` | Era el límite de gasto que faltaba. Listar 33 colaboraciones con enlaces usó unos 2.100 tokens, así que hay margen |
+
+**El coste del plan B:** si el stream se rompe después de que el servidor haya empezado, la primera ejecución sigue en el servidor hasta acabar, y el plan B lanza otra. En el peor caso se paga dos veces una pregunta (unos 0,1-1 céntimo). Es aceptable a cambio de recibir la respuesta. Las dos quedan en `ops.runs`.
+
+**Seguridad con el túnel:** con el puerto reenviado, la app es accesible desde internet para quien tenga acceso al túnel. Se recomienda poner `APP_API_KEY` en `.env` como segunda barrera: la página pide la clave una vez y la recuerda en cada navegador. La clave la genera y la guarda la usuaria; no pasa por el código ni por el repo.
+
+**Tests:** 4 nuevos (102 en total):
+
+- una consulta de 10.000 millones de filas se corta a los 0,5 s y las rápidas no se ven afectadas;
+- el stream envía `: connected`, latidos mientras el agente está callado y las cabeceras nuevas;
+- un error dentro del agente llega al servidor y no se pierde en el hilo.
+
+**Comprobado con el agente real:** el stream llega con `: connected` y los pasos (8 s); el plan B responde en 3 s.
+
+**Cómo probarlo:**
+
+1. Reinicia el servidor.
+2. Abre la app por la dirección del túnel y pulsa `Ctrl+F5` una vez.
+3. Haz varias preguntas seguidas.
+4. En la pestaña Network del navegador (`F12`), la petición `stream` debe mostrar los eventos llegando.
+
+**Conceptos:**
+
+- **Heartbeat (latido):** un mensaje vacío periódico que solo demuestra que la conexión sigue viva.
+- **Degradación elegante (*graceful degradation*):** si la versión buena (en directo) falla, se ofrece una más simple (de una pieza) en vez de un error.
+- **4xx frente a 5xx:** 4xx es "tu petición está mal", y repetirla no sirve; 5xx o un corte es "algo falló por el camino", y repetirla puede funcionar.

@@ -88,6 +88,15 @@ def test_run_query_cannot_read_files(db_path, tmp_path):
     assert "do-not-leak" not in result
 
 
+def test_run_query_stops_a_query_that_runs_too_long(db_path):
+    import time
+    start = time.monotonic()
+    out = run_query("select sum(a.range * b.range) from range(100000) a, range(100000) b",
+                    db_path, timeout_s=0.5)
+    assert out.startswith("Query stopped") and time.monotonic() - start < 10
+    assert run_query("select 1 as x", db_path, timeout_s=0.5).startswith("x")   # fast ones unaffected
+
+
 def test_run_query_cuts_long_cells(db_path):
     result = run_query("select repeat('x', 1000) as long_text", db_path)
     cell = result.splitlines()[1]

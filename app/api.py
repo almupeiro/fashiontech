@@ -16,10 +16,12 @@ If APP_API_KEY is set in .env, every endpoint except /health needs the header X-
 """
 import json
 import os
+import queue
 import secrets
+import threading
 from collections.abc import Iterator
 from dataclasses import asdict
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import duckdb
@@ -36,6 +38,7 @@ from agent.search import MAX_QUERY_CHARS, SearchRejected, search_rows
 from agent.warehouse import connect_read_only, db_path_from_env
 from brief.weekly import BRIEFS_DIR, BriefError, generate_brief
 from ops.db import DB_LOCK
+from ops.refresh import last_complete_week
 from ops.runs import track_run
 
 STATIC_DIR = Path(__file__).parent / "static"
@@ -92,7 +95,7 @@ class AskResponse(BaseModel):
 
 
 class BriefRequest(BaseModel):
-    week: date | None = Field(default=None, description="Monday of the week; latest week if empty")
+    week: date | None = Field(default=None, description="Monday of a complete week; the last complete week if empty")
 
 
 class BriefInfo(BaseModel):
@@ -120,6 +123,29 @@ def read_rows(sql: str, params: list | None = None) -> list[dict]:
 
 TREND_TOP = 10      # items per ranking; ties at the cut-off are kept...
 TREND_MAX = 15      # ...up to this many, so a 20-way tie cannot flood a chart
+MIN_WEEK_ARTICLES = 50   # below this a week in progress is too thin to open the page with
+
+
+def today() -> date:
+    """A function, not date.today() inline, so tests can pretend it is another day."""
+    return date.today()
+
+
+def week_is_complete(week: date, on: date) -> bool:
+    """A week (Monday) is complete once its Sunday is over."""
+    return week + timedelta(days=7) <= on
+
+
+def default_week(weeks: list[dict], on: date) -> date:
+    """The newest week worth showing first: complete, or in progress with enough articles.
+
+    On Monday the new week has a handful of articles, so the page opens on last week;
+    by midweek the current week has enough to say something and becomes the default.
+    `weeks` is newest first, each with "week" and "articles"."""
+    for w in weeks:
+        if week_is_complete(w["week"], on) or w["articles"] >= MIN_WEEK_ARTICLES:
+            return w["week"]
+    return weeks[0]["week"]
 
 # Fashion articles per tag in one week. An article that mentions "black" twice counts once.
 TAG_COUNTS_SQL = f"""
@@ -162,6 +188,39 @@ def sse(event: str, data) -> str:
     return f"event: {event}\ndata: {json.dumps(data, default=str, ensure_ascii=False)}\n\n"
 
 
+HEARTBEAT_S = 10   # silence longer than this and some proxies or tunnels drop the connection
+
+
+def with_heartbeat(events: Iterator, every: float) -> Iterator:
+    """Yield the items of `events`, and None whenever `every` seconds pass without one.
+
+    The agent can think for 10-20 s between events. A thread runs it and hands its events
+    over through a queue, so this side can wake up on time and send a heartbeat.
+    Exceptions inside the agent are re-raised here, in the caller's thread."""
+    q: queue.Queue = queue.Queue()
+
+    def work() -> None:
+        try:
+            for item in events:
+                q.put(("item", item))
+        except BaseException as e:      # handed over and re-raised below, not swallowed
+            q.put(("error", e))
+        q.put(("end", None))
+
+    threading.Thread(target=work, daemon=True).start()
+    while True:
+        try:
+            kind, item = q.get(timeout=every)
+        except queue.Empty:
+            yield None
+            continue
+        if kind == "end":
+            return
+        if kind == "error":
+            raise item
+        yield item
+
+
 # --- Endpoints -----------------------------------------------------------------------------
 
 @app.get("/api/health", tags=["ops"])
@@ -170,7 +229,10 @@ def health() -> dict:
     try:
         [row] = read_rows("""
             select max(published_week) as latest_week, count(*) as tagged_articles,
-                   (select max(last_seen_at) from raw.articles) as last_ingest
+                   (select max(last_seen_at) from raw.articles) as last_ingest,
+                   -- Computed here, not in the browser: the page's clock may be wrong.
+                   round(date_diff('minute', (select max(last_seen_at) from raw.articles),
+                                   now()) / 60.0, 1) as hours_since_ingest
             from marts.fct_articles
         """)
     except duckdb.Error as e:
@@ -190,8 +252,11 @@ def trends(week: date | None = Query(default=None, description="Monday of the we
     """)
     if not weeks:
         raise HTTPException(404, "No tagged fashion articles yet.")
+    on = today()
+    for w in weeks:
+        w["complete"] = week_is_complete(w["week"], on)
     by_week = {w["week"]: w for w in weeks}
-    week = week or weeks[0]["week"]
+    week = week or default_week(weeks, on)
     if week not in by_week:
         raise HTTPException(404, f"No fashion articles in the week of {week}.")
 
@@ -207,8 +272,10 @@ def trends(week: date | None = Query(default=None, description="Monday of the we
 
     return {
         "week": week,
+        "complete": by_week[week]["complete"],
         "fashion_articles": by_week[week]["articles"],
-        "weeks": [{"week": w["week"], "articles": w["articles"]} for w in weeks],
+        "weeks": [{"week": w["week"], "articles": w["articles"], "complete": w["complete"]}
+                  for w in weeks],
         "brands": ranking(BRAND_COUNTS_SQL, [week]),
         "colours": tags("colour"),
         "materials": tags("material"),
@@ -251,12 +318,17 @@ def ask_stream(body: AskRequest) -> StreamingResponse:
     graph, model = build_graph(settings.db_path)
 
     def events() -> Iterator[str]:
+        # A comment line (starts with ":") is part of SSE and ignored by clients. Sending one
+        # at once makes proxies pass the response on instead of waiting for more.
+        yield ": connected\n\n"
         with track_run("agent_question", settings.db_path, model=model,
                        details={"question": body.question, "source": "api-stream"}) as run:
             result = None
             try:
-                for event in iter_agent(graph, model, body.question):
-                    if event["type"] == "done":
+                for event in with_heartbeat(iter_agent(graph, model, body.question), HEARTBEAT_S):
+                    if event is None:
+                        yield ": ping\n\n"
+                    elif event["type"] == "done":
                         result = event["result"]
                     else:
                         yield sse(event["type"], {k: v for k, v in event.items() if k != "type"})
@@ -269,8 +341,11 @@ def ask_stream(body: AskRequest) -> StreamingResponse:
             yield sse("done", {k: v for k, v in asdict(result).items() if k != "answer"})
 
     # The generator runs in a worker thread; the agent's blocking calls do not block the server.
+    # no-transform and X-Accel-Buffering: ask proxies and tunnels (e.g. VS Code port
+    # forwarding) not to compress or hold back the stream until it ends.
     return StreamingResponse(events(), media_type="text/event-stream",
-                             headers={"Cache-Control": "no-cache"})
+                             headers={"Cache-Control": "no-cache, no-transform",
+                                      "X-Accel-Buffering": "no"})
 
 
 def _record_agent_usage(run, result) -> None:
@@ -319,9 +394,17 @@ def get_brief(week: date) -> BriefInfo:
 @app.post("/api/briefs", tags=["brief"], response_model=BriefCreated, status_code=201,
           dependencies=protected)
 def create_brief(body: BriefRequest) -> BriefCreated:
-    """Write the brief for a week (latest if empty). Calls the LLM: about $0.02, 10-25 s."""
+    """Write the brief for a complete week (the last one if empty). Calls the LLM: about $0.02, 10-25 s.
+
+    A week still in progress is refused: its brief would be missing days, and since the file
+    would then exist, the scheduled refresh would never write the complete one."""
+    on = today()
+    week = body.week or last_complete_week(on)
+    if not week_is_complete(week, on):
+        raise HTTPException(422, f"The week of {week} is not over yet: its brief can be written "
+                                 f"from {week + timedelta(days=7)}.")
     try:
-        r = generate_brief(settings.db_path, body.week, settings.briefs_dir, log=lambda _: None)
+        r = generate_brief(settings.db_path, week, settings.briefs_dir, log=lambda _: None)
     except BriefError as e:
         status = {"no_data": 404, "unreachable": 502, "invalid": 422}.get(e.kind, 500)
         raise HTTPException(status, str(e))
@@ -362,6 +445,17 @@ def runs(limit: int = Query(default=20, ge=1, le=200)) -> dict:
 
 
 # --- Web page ------------------------------------------------------------------------------
+
+@app.middleware("http")
+async def revalidate_page_files(request, call_next):
+    """Without a Cache-Control header the browser guesses how long to keep app.js, and kept
+    an old copy after an update. "no-cache" means: always ask the server first. Unchanged
+    files still come back as a tiny 304 thanks to their ETag, so it costs almost nothing."""
+    response = await call_next(request)
+    if not request.url.path.startswith("/api/"):
+        response.headers.setdefault("Cache-Control", "no-cache")
+    return response
+
 
 if STATIC_DIR.is_dir():
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")

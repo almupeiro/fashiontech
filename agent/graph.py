@@ -48,6 +48,8 @@ def make_llm(config: dict) -> ChatOpenAI:
         temperature=0,
         timeout=60,
         max_retries=3,
+        # A cap on each reply: listing 33 collaborations with links took about 2,100 tokens.
+        max_tokens=4000,
         # DeepSeek thinks by default; off for now (cheaper, simpler message history with tools).
         extra_body={"thinking": {"type": "disabled"}},
     )

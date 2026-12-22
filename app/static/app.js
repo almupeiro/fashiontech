@@ -22,8 +22,8 @@ async function api(path, options = {}) {
   const res = await fetch(path, { ...options, headers: headers(options.headers) });
   if (res.status === 401) askForKey();
   if (!res.ok) {
-    let detail = res.statusText;
-    try { detail = (await res.json()).detail || detail; } catch (_) { /* not JSON */ }
+    let detail = `Server error (${res.status})`;
+    try { detail = (await res.json()).detail || detail; } catch (_) { /* empty or not JSON */ }
     throw new Error(typeof detail === "string" ? detail : "Invalid request");
   }
   return res.json();
@@ -125,7 +125,14 @@ document.querySelectorAll(".tab").forEach((t) => t.addEventListener("click", () 
 async function loadHealth() {
   try {
     const h = await (await fetch("/api/health")).json();
-    $("#health").innerHTML = `<span class="dot"></span>${fmtInt(h.tagged_articles)} articles · updated ${fmtDate(h.last_ingest, true)}`;
+    // Fresh data is the whole point: say how old it is, and warn when the refresh has stopped.
+    const age = h.hours_since_ingest;
+    const ago = age == null ? "never" : age < 1 ? "less than an hour ago"
+      : age < 48 ? `${Math.round(age)} h ago` : `${Math.round(age / 24)} days ago`;
+    const stale = age == null || age > 24;
+    $("#health").classList.toggle("stale", stale);
+    $("#health").innerHTML = `<span class="dot${stale ? " off" : ""}"></span>${fmtInt(h.tagged_articles)} articles · updated ${ago}` +
+      (stale ? " · is the scheduled refresh running?" : "");
     // Like a magazine issue: the ISO week number of the latest week, and its month.
     const monday = new Date(h.latest_week + "T00:00:00");
     const thursday = new Date(monday); thursday.setDate(monday.getDate() + 3);
@@ -174,38 +181,104 @@ $("#ask-form").addEventListener("submit", async (e) => {
   $("#ask-answer").hidden = true; $("#ask-meta").hidden = true;
   setThinking(true, "Reading your question…");
   let lastStep = null;
+  let settled = false;    // an answer, an error or a stop arrived: nothing left to wait for
 
+  try {
+    await streamAsk(question, (type, data) => {
+      if (["answer", "error", "stopped"].includes(type)) settled = true;
+      lastStep = handleEvent(type, data, lastStep);
+    });
+  } catch (err) {
+    if (err instanceof RefusedError) {     // the server said no (bad input, no key): retrying won't help
+      settled = true;
+      setThinking(false);
+      addStep("stop", `<b>Could not ask.</b> ${escapeHtml(err.message)}`);
+    }
+    // Anything else (connection cut, stream stalled) falls through to plan B below.
+  }
+
+  if (!settled) {
+    // Plan B: the live stream broke (a tunnel or proxy can hold it back). Ask again without
+    // streaming: no live steps, but the whole answer arrives in one ordinary response.
+    setThinking(false);
+    addStep("stop", "The live connection was interrupted, so the steps can't be shown. " +
+                    "Asking again and waiting for the full answer (up to a couple of minutes)…");
+    setThinking(true, "Thinking…");
+    try {
+      const r = await withTimeout(ASK_TIMEOUT_MS, (signal) => api("/api/ask", {
+        method: "POST", body: JSON.stringify({ question }),
+        headers: { "Content-Type": "application/json" }, signal,
+      }));
+      handleEvent("answer", { text: r.answer || "The agent did not produce an answer." });
+      handleEvent("done", r);
+    } catch (err) {
+      setThinking(false);
+      addStep("stop", `<b>No answer from the server.</b> ${escapeHtml(friendlyError(err))}`);
+    }
+  }
+  $("#ask-btn").disabled = false;
+});
+
+// The server refused the request (4xx): show its reason, do not retry.
+class RefusedError extends Error {}
+
+const STALL_MS = 45000;        // the server sends a heartbeat every 10 s: 45 s of silence = stuck
+const ASK_TIMEOUT_MS = 180000; // plan B waits at most 3 minutes
+
+async function withTimeout(ms, run) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), ms);
+  try { return await run(ctrl.signal); } finally { clearTimeout(timer); }
+}
+
+function friendlyError(err) {
+  if (err.name === "AbortError") return "It took too long. The server may be busy or the connection blocked; try again.";
+  if (err instanceof TypeError) return "Could not reach the server. Is it running, and is the connection up?";
+  return err.message;
+}
+
+// Read the reason of a failed response, even when its body is empty or not JSON
+// (a proxy or tunnel can answer with an empty 502).
+async function reasonOf(res) {
+  const text = await res.text().catch(() => "");
+  try { return JSON.parse(text).detail || `Server error (${res.status})`; }
+  catch (_) { return `Server error (${res.status})` + (text ? `: ${text.slice(0, 120)}` : ""); }
+}
+
+// Server-Sent Events over fetch: blocks separated by a blank line, "event:" and "data:" lines.
+// Lines starting with ":" are heartbeats: they carry no event, they only prove the line is alive.
+async function streamAsk(question, onEvent) {
+  const ctrl = new AbortController();
+  let stall = setTimeout(() => ctrl.abort(), STALL_MS);
+  const alive = () => { clearTimeout(stall); stall = setTimeout(() => ctrl.abort(), STALL_MS); };
   try {
     const res = await fetch("/api/ask/stream", {
       method: "POST", body: JSON.stringify({ question }),
-      headers: headers({ "Content-Type": "application/json" }),
+      headers: headers({ "Content-Type": "application/json" }), signal: ctrl.signal,
     });
-    if (res.status === 401) { askForKey(); throw new Error("This API needs a key."); }
-    if (!res.ok) throw new Error((await res.json()).detail || res.statusText);
-
-    // Server-Sent Events over fetch: blocks separated by a blank line, "event:" and "data:" lines.
+    if (res.status === 401) { askForKey(); throw new RefusedError("This API needs a key."); }
+    if (res.status >= 400 && res.status < 500) throw new RefusedError(await reasonOf(res));
+    if (!res.ok) throw new Error(await reasonOf(res));
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
     let buffer = "";
     for (;;) {
       const { value, done } = await reader.read();
       if (done) break;
+      alive();
       buffer += decoder.decode(value, { stream: true });
       let cut;
       while ((cut = buffer.indexOf("\n\n")) >= 0) {
         const block = buffer.slice(0, cut); buffer = buffer.slice(cut + 2);
         const type = block.match(/^event: (.*)$/m)?.[1];
-        const data = JSON.parse(block.match(/^data: (.*)$/m)?.[1] || "{}");
-        lastStep = handleEvent(type, data, lastStep);
+        if (!type) continue;                                   // heartbeat or comment
+        onEvent(type, JSON.parse(block.match(/^data: (.*)$/m)?.[1] || "{}"));
       }
     }
-  } catch (err) {
-    setThinking(false);
-    addStep("stop", `<b>Something went wrong.</b> ${escapeHtml(err.message)}`);
   } finally {
-    $("#ask-btn").disabled = false;
+    clearTimeout(stall);
   }
-});
+}
 
 function handleEvent(type, data, lastStep) {
   if (type === "tool_call") {
@@ -257,7 +330,24 @@ async function loadWeeks(selectWeek) {
     }
     select.value = selectWeek || weeks[0];
     loadBrief(select.value);
+    explainNextBrief(weeks[0]);
   } catch (err) { showBriefStatus(err.message, true); }
+}
+
+// A brief covers a whole week, so the current one only gets its brief once Sunday is over.
+// Say so, or an older brief looks like a stale page.
+async function explainNextBrief(latestBrief) {
+  try {
+    const { weeks } = await api("/api/trends");
+    const newer = weeks.filter((w) => w.week > latestBrief);
+    if (!newer.length) return;
+    const pending = newer[newer.length - 1];               // oldest week still without a brief
+    const monday = new Date(pending.week + "T00:00:00");
+    const next = new Date(monday); next.setDate(monday.getDate() + 7);
+    showBriefStatus(pending.complete
+      ? `The brief for the week of ${fmtDate(pending.week)} is due: the scheduled refresh writes it, or use the button above.`
+      : `The brief for the week of ${fmtDate(pending.week)} will be written when the week ends, on Monday ${fmtDate(next.toISOString())}.`);   // full ISO: keep the local day
+  } catch (_) { /* the note is a nicety: no note if trends fail */ }
 }
 
 async function loadBrief(week) {
@@ -280,7 +370,7 @@ $("#brief-generate").addEventListener("click", async () => {
   const btn = $("#brief-generate");
   if (!btn.classList.contains("confirm")) {
     btn.classList.add("confirm"); btn.textContent = "Confirm · about $0.02";
-    confirmTimer = setTimeout(() => { btn.classList.remove("confirm"); btn.textContent = "Write this week's brief"; }, 5000);
+    confirmTimer = setTimeout(() => { btn.classList.remove("confirm"); btn.textContent = "Write last week's brief"; }, 5000);
     return;
   }
   clearTimeout(confirmTimer);
@@ -294,7 +384,7 @@ $("#brief-generate").addEventListener("click", async () => {
   } catch (err) {
     showBriefStatus(err.message, true);
   } finally {
-    btn.disabled = false; btn.textContent = "Write this week's brief";
+    btn.disabled = false; btn.textContent = "Write last week's brief";
   }
 });
 
@@ -384,7 +474,27 @@ const COLOUR_HEX = {
   sand: "#d8c29d", scarlet: "#e0301e", silver: "#c0c4c8", tan: "#c8a27a",
   tortoiseshell: "linear-gradient(135deg,#3b2414 25%,#a0642a 50%,#3b2414 75%)",
   "translucent green": "#b8dcb5", volt: "#cdf20f", wheat: "#e8d3a2", white: "#ffffff", yellow: "#f2cf3a",
+  // Common fashion colours that appeared later.
+  aqua: "#4fc3c8", beige: "#d9c7a7", berry: "#8a2e5a", biscuit: "#d6b98c", burgundy: "#6d1a2c",
+  charcoal: "#36383b", cinnamon: "#a0582c", cocoa: "#5a3a29", khaki: "#b3a46e", navy: "#1f2d4d",
+  olive: "#6b6b2f", peach: "#f3b38f", plum: "#6e3b5c", purple: "#6b3d86", rust: "#a4471f",
+  truffle: "#6b5446", camel: "#c19a6b", ivory: "#f6f0dc", lilac: "#c8a2c8", teal: "#2a7f80",
+  coffee: "#6f4e37", ecru: "#e6dcc3", golden: "#c9a13b", gray: "#9a9a9a", ironstone: "#6e6259",
+  obsidian: "#1f1c22", slate: "#5a6a78", taupe: "#8b7d6b", vermilion: "#e34234",
+  // Frequent in fashion copy, added ahead so new weeks rarely show an unknown swatch.
+  champagne: "#f1e2c4", chocolate: "#4e2f1f", cobalt: "#1f4fbf", coral: "#f2786b", denim: "#3f5f8a",
+  fuchsia: "#d6338a", indigo: "#33337a", lavender: "#b9a7d9", lime: "#a6d13a", magenta: "#c2187a",
+  maroon: "#6a1b24", mauve: "#b08a9c", mint: "#a8dcc0", mustard: "#d4a52c", nude: "#e1bfa4",
+  sage: "#a3b18a", stone: "#bdb3a2", terracotta: "#c8653f", turquoise: "#36b5b0",
 };
+// The model names colours freely ("tomato red", "soft pink"). If the exact name is unknown,
+// use a basic colour named inside it, checking the last word first: "blue-green" -> green.
+function colourHex(name) {
+  if (COLOUR_HEX[name]) return COLOUR_HEX[name];
+  const words = name.split(/[\s-]+/).reverse();
+  const hit = words.find((w) => COLOUR_HEX[w]);
+  return hit ? COLOUR_HEX[hit] : null;
+}
 const isLight = (hex) => {
   const m = /^#([\da-f]{2})([\da-f]{2})([\da-f]{2})$/i.exec(hex || "");
   if (!m) return false;
@@ -449,8 +559,10 @@ function renderColours(ranking, total) {
   strip.innerHTML = ""; swatches.innerHTML = "";
   if (!items.length) { swatches.innerHTML = '<p class="empty">No colours tagged this week.</p>'; return; }
   for (const c of items) {
-    const fill = COLOUR_HEX[c.key] || "#d9d2d8";
-    const light = isLight(fill) ? " light" : "";
+    // A colour we cannot draw gets a hatched swatch, so it never passes for a real grey.
+    const known = colourHex(c.key);
+    const fill = known || "repeating-linear-gradient(45deg,#ece6ea 0 6px,#d9d2d8 6px 12px)";
+    const light = !known || isLight(fill) ? " light" : "";
     const text = `${c.label}: ${plural(c.articles, "article")} · click to see them`;
     // A strip where each colour's width is its share: the week's palette at a glance.
     const seg = document.createElement("button");
@@ -476,7 +588,7 @@ function renderColours(ranking, total) {
 function renderHero(d) {
   const top = (r) => r.items[0];
   const stat = (value, label) => `<div class="stat"><span class="stat-value"></span><span class="stat-label">${label}</span></div>`;
-  $("#hero-week").textContent = `Week of ${fmtDate(String(d.week))}`;
+  $("#hero-week").textContent = `Week of ${fmtDate(String(d.week))}` + (d.complete ? "" : " · so far");
   const stats = [
     [fmtInt(d.fashion_articles), "fashion articles"],
     [top(d.brands)?.label, "most covered brand"],
@@ -508,13 +620,15 @@ async function loadTrends(week) {
     const d = await api("/api/trends" + (week ? `?week=${week}` : ""));
     const select = $("#trend-week");
     select.innerHTML = d.weeks.map((w) =>
-      `<option value="${w.week}">${fmtDate(String(w.week))} · ${w.articles} articles</option>`).join("");
+      `<option value="${w.week}">${fmtDate(String(w.week))} · ${w.articles} articles${w.complete ? "" : " · in progress"}</option>`).join("");
     select.value = d.week;
-    // Honest about thin weeks: a week with few articles is not a trend.
-    const small = d.fashion_articles < 50;
-    $("#trend-note").hidden = !small;
-    $("#trend-note").textContent = small
-      ? `Only ${d.fashion_articles} fashion articles this week (collection had just started), so counts are small.` : "";
+    // Honest about weeks that are not over or thin: counts will change, or are too small to rank.
+    const notes = [];
+    if (!d.complete) notes.push("This week is still in progress: the counts cover Monday to today and will grow until Sunday.");
+    if (d.fashion_articles < 50) notes.push(`Only ${d.fashion_articles} fashion articles, so the counts are small.`);
+    $("#trend-note").className = "notice";
+    $("#trend-note").hidden = !notes.length;
+    $("#trend-note").textContent = notes.join(" ");
 
     renderHero(d);
     renderColours(d.colours, d.fashion_articles);

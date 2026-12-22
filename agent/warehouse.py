@@ -10,6 +10,7 @@ Three layers of protection, because the SQL comes from a model:
 Errors are returned as text, not raised: the agent reads them and fixes its query.
 """
 import os
+import threading
 
 import duckdb
 from dotenv import load_dotenv
@@ -18,6 +19,7 @@ from ops.db import DB_LOCK
 
 MAX_ROWS = 50          # rows returned to the model; more costs tokens and rarely helps
 MAX_CELL_CHARS = 300   # long summaries are cut so one row cannot flood the context
+QUERY_TIMEOUT_S = 20   # every real query takes well under a second on this data
 
 DEFAULT_DB_PATH = "data/fashion_brief.duckdb"
 
@@ -76,11 +78,17 @@ def format_result(columns: list[str], rows: list[tuple], truncated: bool) -> str
     return "\n".join(lines)
 
 
-def run_query(sql: str, db_path: str, max_rows: int = MAX_ROWS) -> str:
+def run_query(sql: str, db_path: str, max_rows: int = MAX_ROWS,
+              timeout_s: float = QUERY_TIMEOUT_S) -> str:
     """Run one SELECT and return the result, or the error, as text."""
+    timer = None
     try:
         check_sql(sql)
         with DB_LOCK, connect_read_only(db_path) as con:
+            # The model can write a query that runs for minutes (a huge cross join). It would
+            # hold DB_LOCK and freeze the whole API, so a timer interrupts it.
+            timer = threading.Timer(timeout_s, con.interrupt)
+            timer.start()
             relation = con.sql(sql)
             columns = relation.columns
             # One extra row tells us whether there are more. (DuckDB 2.0 relations have no
@@ -88,8 +96,14 @@ def run_query(sql: str, db_path: str, max_rows: int = MAX_ROWS) -> str:
             rows = relation.limit(max_rows + 1).fetchall()
     except QueryRejected as e:
         return f"Query rejected: {e}"
+    except duckdb.InterruptException:
+        return (f"Query stopped: it ran for more than {timeout_s:g} s. "
+                "Make it cheaper: filter by week, aggregate, avoid joins that multiply rows.")
     except duckdb.Error as e:
         return f"SQL error: {e}"
+    finally:
+        if timer:
+            timer.cancel()
     truncated = len(rows) > max_rows
     return format_result(columns, rows[:max_rows], truncated)
 

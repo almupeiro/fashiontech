@@ -5,6 +5,7 @@ Run from the repo root:
 """
 import logging
 import os
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -17,6 +18,14 @@ from ingest.sources import enabled_feeds
 
 log = logging.getLogger("ingest")
 
+# Filled while the resource runs: which feeds answered and which failed.
+feed_status: dict[str, list[str]] = {"ok": [], "failed": []}
+
+
+def all_feeds_failed(status: dict[str, list[str]]) -> bool:
+    """True when not a single feed answered: no network, not one bad feed."""
+    return bool(status["failed"]) and not status["ok"]
+
 
 @dlt.resource(name="articles", primary_key="article_id", write_disposition="merge")
 def articles():
@@ -27,7 +36,9 @@ def articles():
             entries = fetch_entries(feed["url"])
         except Exception as exc:
             log.warning("Skipping %s: %s", feed["name"], exc)
+            feed_status["failed"].append(feed["name"])
             continue
+        feed_status["ok"].append(feed["name"])
 
         rows = [entry_to_article(e, feed["name"], seen_at) for e in entries]
         rows = [r for r in rows if r is not None]
@@ -60,6 +71,11 @@ def main():
     for source, n, latest in rows:
         print(f"{source:<15}{n:>6}  {latest:%Y-%m-%d %H:%M}")
     print(f"{'TOTAL':<15}{total:>6}")
+
+    # One bad feed is normal and the others carry on. All of them failing means no network:
+    # report it as a failure, or the refresh would say "ok" while losing a day of news.
+    if all_feeds_failed(feed_status):
+        sys.exit(f"Every feed failed ({', '.join(feed_status['failed'])}): is there a network connection?")
 
 
 if __name__ == "__main__":

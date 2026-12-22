@@ -1464,6 +1464,20 @@ Es el mismo principio de los gráficos honestos: un color inventado es un dato f
 
 **El refresco falló el 21 y el 22, y no escribió el boletín:** la tarea se lanzaba nada más despertar el portátil, antes de que se conectara la Wi-Fi. No se pudo resolver ningún nombre (ni las 4 webs de noticias ni DeepSeek). Además, la descarga decía "ok" aunque hubieran fallado las 4 fuentes. Se recuperó lanzando el refresco a mano: 74 noticias y el boletín de la semana del 14.
 
+**Arreglo (tres capas, de fuera a dentro):**
+
+| Capa | Qué hace | Dónde |
+| --- | --- | --- |
+| **Windows** | La tarea tiene `-RunOnlyIfNetworkAvailable`: si no hay red, Windows no la lanza | `scripts/schedule_refresh.ps1` (vuelta a registrar) |
+| **Refresco** | Antes del primer paso espera a poder resolver `api.deepseek.com`, como máximo 3 minutos, comprobando cada 10 s. Si no llega la red, termina como fallo sin ejecutar nada, y la siguiente ejecución lo recupera | `ops/refresh.py` (`wait_for_network`) |
+| **Descarga** | Si fallan **todas** las fuentes, termina con error ("is there a network connection?"). Si falla solo una, se sigue con las demás, como antes | `ingest/pipeline.py` (`all_feeds_failed`) |
+
+**¿Por qué tres capas, si la primera debería bastar?** Windows considera que "hay red" en cuanto hay un adaptador conectado, aunque el DNS todavía no funcione (o la Wi-Fi esté en el portal de un hotel). La segunda capa comprueba lo que de verdad necesitamos: resolver un nombre. La tercera evita que un fallo total vuelva a pasar desapercibido como "ok".
+
+**Concepto: fallar ruidosamente.** Un proceso automático que se equivoca en silencio es peor que uno que falla: el fallo se ve en el log y en el programador de tareas, y el silencio solo se descubre cuando faltan datos.
+
+**Tests:** 6 nuevos (108 en total): la espera termina en cuanto vuelve la red, se rinde al llegar al límite, y la descarga solo falla si no responde ninguna fuente. **Comprobado:** se volvió a registrar la tarea y se lanzó desde el programador; resultado 0.
+
 ### Fase B: que "Ask" funcione también a través de un túnel
 
 **El contexto:** la usuaria quiere seguir usando el reenvío de puertos de VS Code (un *dev tunnel*) para abrir la app desde otros dispositivos. La visibilidad es **Private**: solo entra quien inicia sesión con su cuenta. Así que el objetivo no es evitar el túnel, sino que la app funcione bien a través de él. Es el caso real de cualquier integración: entre el cliente y el servidor casi siempre hay algo (un proxy, un balanceador, un CDN).

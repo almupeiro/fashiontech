@@ -8,6 +8,9 @@ behaves exactly as it does in the terminal and records its own row in ops.runs. 
 itself is recorded too (run_type "refresh"), with every step's result. Its cost stays 0
 there, because tagging and the brief already record theirs; adding them would count twice.
 
+Before the first step it waits for the network (up to 3 minutes): a run started right after
+the laptop wakes up would otherwise fail at every step.
+
 If a step fails, the later steps are skipped: dbt on half-tagged data is fine, but a brief
 on stale tables is not worth paying for. Every step is idempotent, so the next scheduled
 run simply catches up. That is also why there is no retry loop here.
@@ -18,6 +21,7 @@ missing: on Monday morning normally, or on Tuesday if the laptop was off on Mond
 Output also goes to logs/refresh.log, since a scheduled task has no console to look at.
 """
 import argparse
+import socket
 import subprocess
 import sys
 import time
@@ -33,6 +37,31 @@ ROOT = Path(__file__).resolve().parent.parent
 LOG_FILE = ROOT / "logs" / "refresh.log"
 TAG_LIMIT = 500          # per refresh; normal traffic is about 30-60 new articles a day
 STEP_TIMEOUT_S = 30 * 60  # a hung step must not block the next scheduled run forever
+NETWORK_WAIT_S = 3 * 60   # after waking up, the Wi-Fi can take a minute or two to connect
+NETWORK_CHECK_HOST = "api.deepseek.com"
+
+
+def network_ready(host: str = NETWORK_CHECK_HOST) -> bool:
+    """Can we resolve a name? Every step needs DNS: the feeds and the LLM provider."""
+    try:
+        socket.getaddrinfo(host, 443)
+        return True
+    except OSError:
+        return False
+
+
+def wait_for_network(wait_s: float = NETWORK_WAIT_S, every_s: float = 10,
+                     check=network_ready, sleep=time.sleep) -> bool:
+    """Wait until the network is up, at most wait_s seconds.
+
+    After the laptop wakes up, Windows starts the missed run at once, often before the Wi-Fi
+    has connected. Waiting a little avoids a run that fails at every step."""
+    deadline = time.monotonic() + wait_s
+    while not check():
+        if time.monotonic() >= deadline:
+            return False
+        sleep(every_s)
+    return True
 
 
 def last_complete_week(today: date) -> date:
@@ -104,6 +133,11 @@ def main() -> None:
 
     with track_run("refresh", db_path) as run:
         results = []
+        if not wait_for_network():
+            log(f"--- network: still no connection after {NETWORK_WAIT_S} s, nothing to do")
+            results.append({"step": "network", "ok": False, "seconds": NETWORK_WAIT_S,
+                             "last_lines": ["no network"]})
+            steps = []          # the next scheduled run will catch up
         for name, command in steps:
             results.append(run_step(name, command))
             if not results[-1]["ok"]:

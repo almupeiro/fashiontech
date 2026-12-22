@@ -43,3 +43,26 @@ def test_run_step_reports_success_and_failure(tmp_path, monkeypatch):
     assert ok["ok"] and ok["last_lines"] == ["hi"]
     assert not bad["ok"] and bad["last_lines"] == ["oops"]
     assert "FAILED" in (tmp_path / "refresh.log").read_text(encoding="utf-8")
+
+
+def test_wait_for_network_returns_once_the_connection_is_up():
+    answers = iter([False, False, True])        # no Wi-Fi yet, then connected
+    naps = []
+    assert refresh.wait_for_network(wait_s=60, every_s=10, check=lambda: next(answers),
+                                    sleep=naps.append)
+    assert naps == [10, 10]
+
+
+def test_wait_for_network_gives_up_after_the_limit():
+    assert not refresh.wait_for_network(wait_s=0, check=lambda: False, sleep=lambda s: None)
+
+
+@pytest.mark.parametrize("status, expected", [
+    ({"ok": [], "failed": ["WWD", "Hypebeast"]}, True),        # no network
+    ({"ok": ["WWD"], "failed": ["Hypebeast"]}, False),         # one bad feed: carry on
+    ({"ok": ["WWD"], "failed": []}, False),
+    ({"ok": [], "failed": []}, False),                         # no feeds enabled: nothing failed
+])
+def test_ingest_fails_only_when_every_feed_failed(status, expected):
+    from ingest.pipeline import all_feeds_failed
+    assert all_feeds_failed(status) is expected

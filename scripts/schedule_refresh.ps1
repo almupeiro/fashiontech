@@ -28,6 +28,7 @@ $Action = New-ScheduledTaskAction -Execute $Python -Argument "-m ops.refresh" -W
 $Triggers = "02:00", "08:00", "14:00", "20:00" | ForEach-Object { New-ScheduledTaskTrigger -Daily -At $_ }
 $Settings = New-ScheduledTaskSettingsSet `
     -StartWhenAvailable `
+    -RunOnlyIfNetworkAvailable `
     -MultipleInstances IgnoreNew `
     -ExecutionTimeLimit (New-TimeSpan -Hours 1) `
     -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries

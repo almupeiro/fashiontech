@@ -42,6 +42,8 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setattr(api.settings, "db_path", db_path)
     monkeypatch.setattr(api.settings, "briefs_dir", briefs)
     monkeypatch.setattr(api.settings, "api_key", None)
+    monkeypatch.setenv("DAILY_BUDGET_USD", "0.50")
+    api._question_times.clear()
     return TestClient(api.app)
 
 
@@ -55,7 +57,7 @@ def fake_agent(monkeypatch):
         yield {"type": "done", "result": AgentResult(
             question=question, answer="Nike leads.", queries=["[SQL] select 1"], llm_calls=2,
             prompt_tokens=100, cached_tokens=50, completion_tokens=10, cost_usd=0.001)}
-    monkeypatch.setattr(api, "build_graph", lambda db_path: (None, "fake-model"))
+    monkeypatch.setattr(api, "build_graph", lambda db_path: (None, "deepseek-flash"))
     monkeypatch.setattr(api, "iter_agent", fake_iter)
 
 
@@ -70,6 +72,12 @@ def test_page_files_are_revalidated_but_api_responses_are_untouched(client):
     assert client.get("/static/app.js").headers["cache-control"] == "no-cache"
     assert client.get("/").headers["cache-control"] == "no-cache"
     assert "cache-control" not in client.get("/api/health").headers
+
+
+def test_connections_are_not_reused(client, fake_agent):
+    assert client.get("/api/health").headers["connection"] == "close"
+    assert client.get("/static/app.js").headers["connection"] == "close"
+    assert client.post("/api/ask/stream", json={"question": "q?"}).headers["connection"] == "close"
 
 
 def test_search_returns_articles(client):
@@ -91,7 +99,8 @@ def test_briefs_list_and_get(client):
 
 
 def test_runs_empty_then_filled(client):
-    assert client.get("/api/runs").json() == {"runs": [], "totals": []}
+    assert client.get("/api/runs").json() == {
+        "runs": [], "totals": [], "budget": {"spent_today_usd": 0.0, "limit_usd": 0.5}}
     with track_run("agent_question", api.settings.db_path, details={"question": "q?"}) as run:
         run.add_usage(10, 5, 2, 0.0005)
     body = client.get("/api/runs").json()
@@ -150,7 +159,7 @@ def test_ask_stream_sends_heartbeats_while_the_agent_is_slow(client, monkeypatch
         time.sleep(0.35)                                   # "thinking" with nothing to send
         yield {"type": "answer", "text": "Done."}
         yield {"type": "done", "result": AgentResult(question=question, answer="Done.", cost_usd=0.0)}
-    monkeypatch.setattr(api, "build_graph", lambda db_path: (None, "fake-model"))
+    monkeypatch.setattr(api, "build_graph", lambda db_path: (None, "deepseek-flash"))
     monkeypatch.setattr(api, "iter_agent", slow_iter)
     monkeypatch.setattr(api, "HEARTBEAT_S", 0.1)
     with client.stream("POST", "/api/ask/stream", json={"question": "Slow?"}) as response:
@@ -212,6 +221,8 @@ def trends_client(tmp_path, monkeypatch):
             t(published_week, brand_key, brand, news_type, article_count)""")
     monkeypatch.setattr(api.settings, "db_path", db_path)
     monkeypatch.setattr(api.settings, "api_key", None)
+    monkeypatch.setenv("DAILY_BUDGET_USD", "0.50")
+    api._question_times.clear()
     return TestClient(api.app)
 
 

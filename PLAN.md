@@ -157,7 +157,8 @@ Quality check: 30 articles are labelled by hand in `evals/`, and the model's tag
   - [ ] C. Phase C
     - [x] Schema v3 for brands (groups yes; investors, institutions, people no; product lines -> parent), re-tagged 503 articles ($0.096), archive of old versions, test that Python and dbt agree on the version
     - [x] Holdout eval, 20 new hand-labelled articles: brand precision 79% (v2) -> 90% (v3), recall 96%
-    - [ ] Daily budget cap and rate limit; story clustering
+    - [x] Daily spending cap (DAILY_BUDGET_USD in .env, $0.50) and 10 questions per minute
+    - [ ] Story clustering
 
 ## Changes from the original plan
 

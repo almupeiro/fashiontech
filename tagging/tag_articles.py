@@ -9,12 +9,14 @@ import argparse
 import json
 import logging
 import os
+import sys
 from datetime import datetime, timezone
 
 import duckdb
 import openai
 from pydantic import ValidationError
 
+from ops.budget import BudgetError, remaining_budget_usd
 from ops.runs import track_run
 from tagging.llm import estimate_cost_usd, load_config, make_client
 from tagging.schema import SCHEMA_VERSION, ArticleTags
@@ -198,6 +200,11 @@ def main():
     config = load_config()
     model = config["LLM_MODEL_TAGGING"]
     db_path = os.environ.get("DUCKDB_PATH", "data/fashion_brief.duckdb")
+    # Read before opening the write connection: DuckDB allows one configuration per file.
+    try:
+        remaining = 0.0 if args.dry_run else remaining_budget_usd(db_path, model)
+    except BudgetError as e:
+        sys.exit(str(e))
     con = duckdb.connect(db_path)
     con.execute(DDL)
 
@@ -223,6 +230,13 @@ def main():
 
     with track_run("tag", db_path, model=model, details=run_details) as run:
         for i, art in enumerate(articles, 1):
+            if totals["cost"] >= remaining:
+                # Not an error: what is tagged is saved, and the next run continues from here.
+                left = len(articles) - i + 1
+                log.warning("Daily spending cap reached (DAILY_BUDGET_USD): %d articles left for later", left)
+                run.status = "partial"
+                run.details["left_by_budget"] = left
+                break
             try:
                 tags, raw, attempts, tokens, error = tag_article(client, model, art)
             except openai.AuthenticationError:

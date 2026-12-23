@@ -10,6 +10,7 @@ Each full run costs about 1-2 US cents.
 import argparse
 import json
 import logging
+import sys
 from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -19,6 +20,7 @@ import openai
 from agent.graph import build_graph
 from agent.runner import run_agent
 from agent.warehouse import connect_read_only, db_path_from_env
+from ops.budget import BudgetError, remaining_budget_usd
 from ops.runs import track_run
 from evals.checks import check_links, check_pairs
 
@@ -102,11 +104,20 @@ def main() -> None:
 
     db_path = db_path_from_env()
     graph, model = build_graph(db_path)
+    try:
+        remaining = remaining_budget_usd(db_path, model)
+    except BudgetError as e:
+        sys.exit(str(e))
     selected = [(i, c) for i, c in enumerate(CASES, 1) if args.only in (None, i)]
 
     with track_run("eval", db_path, model=model, details={"only": args.only}) as run:
         records = []
         for i, make_case in selected:
+            if sum(r["cost_usd"] or 0 for r in records) >= remaining:
+                print("\nStopped: daily spending cap reached (DAILY_BUDGET_USD in .env).")
+                run.status = "partial"
+                run.details["stopped_by_budget"] = True
+                break
             with connect_read_only(db_path) as con:
                 question, check = make_case(con)
             print(f"\n[{i}] {question}")

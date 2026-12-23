@@ -18,6 +18,7 @@ import openai
 from agent.warehouse import connect_read_only, db_path_from_env
 from brief.compose import (SYSTEM_PROMPT, cited_refs, gather_week, latest_week, render_brief,
                            user_prompt, validate_draft, word_count)
+from ops.budget import BudgetError, check_budget
 from ops.db import DB_LOCK
 from ops.runs import track_run
 from tagging.llm import estimate_cost_usd, load_config, make_client
@@ -43,7 +44,7 @@ def call_model(client, model: str, messages: list[dict]):
 
 
 class BriefError(RuntimeError):
-    """The brief could not be written. kind: "no_data", "unreachable" or "invalid"."""
+    """The brief could not be written. kind: "no_data", "budget", "unreachable" or "invalid"."""
 
     def __init__(self, message: str, kind: str):
         super().__init__(message)
@@ -81,6 +82,10 @@ def generate_brief(db_path: str, week: date | None = None, briefs_dir: Path = BR
                 {"role": "user", "content": user_prompt(data)}]
     config = load_config(["LLM_API_KEY", "LLM_BASE_URL", "LLM_MODEL_BRIEF"])
     model = config["LLM_MODEL_BRIEF"]
+    try:
+        check_budget(db_path, model)
+    except BudgetError as e:
+        raise BriefError(str(e), "budget") from e
     client = make_client(config)
     known_refs = set(data.by_ref)
 

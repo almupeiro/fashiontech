@@ -14,6 +14,7 @@ import openai
 from agent.graph import build_graph
 from agent.runner import run_agent
 from agent.warehouse import db_path_from_env
+from ops.budget import BudgetError, check_budget
 from ops.runs import track_run
 
 
@@ -26,6 +27,10 @@ def main() -> None:
 
     db_path = db_path_from_env()
     graph, model = build_graph(db_path)
+    try:
+        check_budget(db_path, model)
+    except BudgetError as e:
+        sys.exit(str(e))
     with track_run("agent_question", db_path, model=model,
                    details={"question": args.question, "source": "cli"}) as run:
         try:

@@ -19,6 +19,8 @@ import os
 import queue
 import secrets
 import threading
+import time
+from collections import deque
 from collections.abc import Iterator
 from dataclasses import asdict
 from datetime import date, datetime, timedelta
@@ -38,12 +40,14 @@ from agent.search import MAX_QUERY_CHARS, SearchRejected, search_rows
 from agent.warehouse import connect_read_only, db_path_from_env
 from brief.weekly import BRIEFS_DIR, BriefError, generate_brief
 from ops.brand import APP_NAME, APP_NAME_ACCENT
+from ops.budget import BudgetError, check_budget, daily_budget_usd, spent_today_usd
 from ops.db import DB_LOCK
 from ops.refresh import last_complete_week
 from ops.runs import track_run
 
 STATIC_DIR = Path(__file__).parent / "static"
 MAX_QUESTION_CHARS = 500
+QUESTIONS_PER_MINUTE = 10   # for everyone together: enough for a person, not for a loop
 
 
 class Settings:
@@ -75,6 +79,38 @@ def require_api_key(x_api_key: str | None = Header(default=None)) -> None:
 
 
 protected = [Depends(require_api_key)]
+
+_question_times: deque[float] = deque()
+_question_lock = threading.Lock()
+
+
+def limit_questions() -> None:
+    """At most QUESTIONS_PER_MINUTE questions in any 60 seconds.
+
+    One shared limit, not one per visitor: through a tunnel or proxy the visitor's address is
+    just a header anyone can write, and what we protect is the money, which is shared too."""
+    with _question_lock:
+        now = time.monotonic()
+        while _question_times and now - _question_times[0] >= 60:
+            _question_times.popleft()
+        if len(_question_times) >= QUESTIONS_PER_MINUTE:
+            wait = int(60 - (now - _question_times[0])) + 1
+            raise HTTPException(429, f"Too many questions in a minute. Try again in {wait} s.",
+                                headers={"Retry-After": str(wait)})
+        _question_times.append(now)
+
+
+def require_budget(model: str) -> None:
+    """Refuse before calling the LLM if today's spending cap is reached."""
+    try:
+        check_budget(settings.db_path, model)
+    except BudgetError as e:
+        raise HTTPException(429, str(e)) from e
+    except duckdb.Error as e:       # locked by the scheduled refresh: we cannot check, so we do not spend
+        raise HTTPException(503, "The database is busy, probably refreshing. Try again in a minute.") from e
+
+
+asking = [*protected, Depends(limit_questions)]     # the key first: strangers must not use up the limit
 
 
 # --- Models ------------------------------------------------------------------------------
@@ -197,29 +233,37 @@ def with_heartbeat(events: Iterator, every: float) -> Iterator:
 
     The agent can think for 10-20 s between events. A thread runs it and hands its events
     over through a queue, so this side can wake up on time and send a heartbeat.
-    Exceptions inside the agent are re-raised here, in the caller's thread."""
+    Exceptions inside the agent are re-raised here, in the caller's thread.
+    If the caller goes away (closed tab), the thread stops at the next event instead of
+    letting the agent finish, and spend, for nobody."""
     q: queue.Queue = queue.Queue()
+    abandoned = threading.Event()
 
     def work() -> None:
         try:
             for item in events:
+                if abandoned.is_set():
+                    return
                 q.put(("item", item))
         except BaseException as e:      # handed over and re-raised below, not swallowed
             q.put(("error", e))
         q.put(("end", None))
 
     threading.Thread(target=work, daemon=True).start()
-    while True:
-        try:
-            kind, item = q.get(timeout=every)
-        except queue.Empty:
-            yield None
-            continue
-        if kind == "end":
-            return
-        if kind == "error":
-            raise item
-        yield item
+    try:
+        while True:
+            try:
+                kind, item = q.get(timeout=every)
+            except queue.Empty:
+                yield None
+                continue
+            if kind == "end":
+                return
+            if kind == "error":
+                raise item
+            yield item
+    finally:
+        abandoned.set()
 
 
 # --- Endpoints -----------------------------------------------------------------------------
@@ -289,20 +333,22 @@ def trends(week: date | None = Query(default=None, description="Monday of the we
     }
 
 
-@app.post("/api/ask", tags=["agent"], response_model=AskResponse, dependencies=protected)
+@app.post("/api/ask", tags=["agent"], response_model=AskResponse, dependencies=asking)
 def ask(body: AskRequest) -> AskResponse:
     """Ask the agent and wait for the whole answer. Calls the LLM: costs about $0.001-0.01."""
     graph, model = build_graph(settings.db_path)
+    require_budget(model)
     result = None
     with track_run("agent_question", settings.db_path, model=model,
                    details={"question": body.question, "source": "api"}) as run:
         try:
             for event in iter_agent(graph, model, body.question):
-                if event["type"] == "done":
+                if event["type"] in ("start", "done"):
                     result = event["result"]
         except openai.APIError as e:
             raise provider_error(e) from e
-        _record_agent_usage(run, result)
+        finally:                      # a failed question also cost money
+            _record_agent_usage(run, result)
     return AskResponse(
         answer=result.answer, tool_calls=result.queries, llm_calls=result.llm_calls,
         prompt_tokens=result.prompt_tokens, cached_tokens=result.cached_tokens,
@@ -311,12 +357,13 @@ def ask(body: AskRequest) -> AskResponse:
     )
 
 
-@app.post("/api/ask/stream", tags=["agent"], dependencies=protected,
+@app.post("/api/ask/stream", tags=["agent"], dependencies=asking,
           response_class=StreamingResponse)
 def ask_stream(body: AskRequest) -> StreamingResponse:
     """Ask the agent and receive its steps as they happen (Server-Sent Events):
     tool_call, tool_result, answer, stopped, error and finally done (tokens and cost)."""
     graph, model = build_graph(settings.db_path)
+    require_budget(model)
 
     def events() -> Iterator[str]:
         # A comment line (starts with ":") is part of SSE and ignored by clients. Sending one
@@ -329,7 +376,7 @@ def ask_stream(body: AskRequest) -> StreamingResponse:
                 for event in with_heartbeat(iter_agent(graph, model, body.question), HEARTBEAT_S):
                     if event is None:
                         yield ": ping\n\n"
-                    elif event["type"] == "done":
+                    elif event["type"] in ("start", "done"):
                         result = event["result"]
                     else:
                         yield sse(event["type"], {k: v for k, v in event.items() if k != "type"})
@@ -338,7 +385,8 @@ def ask_stream(body: AskRequest) -> StreamingResponse:
                 run.details["error"] = provider_error(e).detail
                 yield sse("error", {"detail": provider_error(e).detail})
                 return
-            _record_agent_usage(run, result)
+            finally:                  # also when it failed or the browser went away
+                _record_agent_usage(run, result)
             yield sse("done", {k: v for k, v in asdict(result).items() if k != "answer"})
 
     # The generator runs in a worker thread; the agent's blocking calls do not block the server.
@@ -350,6 +398,8 @@ def ask_stream(body: AskRequest) -> StreamingResponse:
 
 
 def _record_agent_usage(run, result) -> None:
+    if result is None:
+        return
     run.add_usage(result.prompt_tokens, result.cached_tokens, result.completion_tokens,
                   result.cost_usd, calls=result.llm_calls)
     run.details.update(queries=result.queries, answered=result.answer is not None,
@@ -407,7 +457,7 @@ def create_brief(body: BriefRequest) -> BriefCreated:
     try:
         r = generate_brief(settings.db_path, week, settings.briefs_dir, log=lambda _: None)
     except BriefError as e:
-        status = {"no_data": 404, "unreachable": 502, "invalid": 422}.get(e.kind, 500)
+        status = {"no_data": 404, "budget": 429, "unreachable": 502, "invalid": 422}.get(e.kind, 500)
         raise HTTPException(status, str(e))
     except openai.APIError as e:
         raise provider_error(e) from e
@@ -417,11 +467,16 @@ def create_brief(body: BriefRequest) -> BriefCreated:
 
 @app.get("/api/runs", tags=["ops"], dependencies=protected)
 def runs(limit: int = Query(default=20, ge=1, le=200)) -> dict:
-    """Latest runs and totals by type, from ops.runs."""
+    """Latest runs and totals by type, from ops.runs, and today's spending against the cap."""
+    try:
+        limit_usd = daily_budget_usd()
+    except BudgetError:
+        limit_usd = None              # invalid setting: asking will explain it
+    budget = {"spent_today_usd": spent_today_usd(settings.db_path), "limit_usd": limit_usd}
     exists = read_rows("select count(*) as n from information_schema.tables "
                        "where table_schema = 'ops' and table_name = 'runs'")[0]["n"]
     if not exists:
-        return {"runs": [], "totals": []}
+        return {"runs": [], "totals": [], "budget": budget}
     latest = read_rows("""
         select run_id, run_type, status, started_at, round(duration_s, 1) as duration_s, model,
                llm_calls, prompt_tokens, cached_tokens, completion_tokens, cost_usd, error,
@@ -442,10 +497,19 @@ def runs(limit: int = Query(default=20, ge=1, le=200)) -> dict:
                round(100 * sum(cached_tokens) / nullif(sum(prompt_tokens), 0)) as cache_pct
         from ops.runs group by run_type order by run_type
     """)
-    return {"runs": latest, "totals": totals}
+    return {"runs": latest, "totals": totals, "budget": budget}
 
 
 # --- Web page ------------------------------------------------------------------------------
+
+@app.middleware("http")
+async def one_request_per_connection(request, call_next):
+    """Uvicorn closes a connection after 5 idle seconds without a word. A tunnel that reuses it
+    can repeat a lost GET but not a POST, so questions never arrived. "close" announces it."""
+    response = await call_next(request)
+    response.headers["Connection"] = "close"
+    return response
+
 
 @app.middleware("http")
 async def revalidate_page_files(request, call_next):

@@ -69,7 +69,7 @@ Each stage only reads what the previous one wrote, so if a later stage fails the
 | Tagging quality, 20 holdout articles labelled blind by hand | `is_fashion` 20/20. `news_type` 18/19 (majority baseline 32%). Brands precision 90% (26 of 29, 95% CI about 74–96%), recall 96%. The previous schema version scored 79% precision on the same articles |
 | Agent | 4/4 questions with answers computed by SQL at run time (two are traps); search eval 5/5 |
 | Cost | Tagging about $0.19 per 1,000 articles. Agent question $0.001–$0.004. Weekly brief about $0.02 |
-| Tests | 111 pytest tests (no LLM calls) plus dbt data tests, including a reconciliation between marts |
+| Tests | 131 pytest tests (no LLM calls) plus dbt data tests, including a reconciliation between marts |
 
 The first evaluation, on 30 other articles, showed that the model tagged funds, institutions and people as brands. Schema version 3 sharpened that definition. Because its rules came from those errors, it was measured on 20 new articles instead. The scores above are after reviewing disagreements and fixing 9 label cells, which favours the model: with the labels untouched, precision was 42% before and 48% after. Small samples, so read them as a direction rather than an exact figure. Details in `evals/` and in the log.
 
@@ -110,6 +110,8 @@ python -m evals.tagging_eval --set holdout   # tagging evaluation against hand l
 python -m ops.runs                     # recent runs, tokens and cost
 python -m pytest -q
 ```
+
+LLM spending is capped per day by `DAILY_BUDGET_USD` in `.env` ($0.50 by default), counted from `ops.runs` and shared by the page, the terminal and the scheduled refresh. A model without a known price is refused, because the cap could not count it.
 
 The API listens on 127.0.0.1 only. Setting `APP_API_KEY` in `.env` makes the endpoints that spend money require an `X-API-Key` header.
 

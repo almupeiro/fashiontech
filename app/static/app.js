@@ -18,11 +18,36 @@ function headers(extra = {}) {
   return { ...(key ? { "X-API-Key": key } : {}), ...extra };
 }
 
+// Our server never answers 504: it comes from a tunnel or proxy in between.
+const GATEWAY_MESSAGE = "The tunnel or proxy between this browser and the server did not deliver the request. " +
+  "On the computer that runs the app, open http://127.0.0.1:8000 instead.";
+const READ_TIMEOUT_MS = 10000;   // reads take well under a second
+
+// fetch for reads. A request can get stuck on a dead connection (a tunnel, a laptop waking up)
+// and would wait forever with nothing on screen. Aborting drops that connection, so one more
+// try goes out on a new one. Only for GET: repeating a POST could pay for a question twice.
+async function fetchRead(path, options) {
+  for (let attempt = 1; ; attempt++) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), READ_TIMEOUT_MS);
+    try {
+      const res = await fetch(path, { ...options, signal: ctrl.signal });
+      const body = await res.blob();       // the body can get stuck too: read it under the timer
+      return new Response(body, { status: res.status, statusText: res.statusText, headers: res.headers });
+    } catch (err) {
+      if (attempt === 2) throw new Error("The server did not answer. Is it running, and is the connection up? Reload to try again.");
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+}
+
 async function api(path, options = {}) {
-  const res = await fetch(path, { ...options, headers: headers(options.headers) });
+  const request = { ...options, headers: headers(options.headers) };
+  const res = (options.method || "GET") === "GET" ? await fetchRead(path, request) : await fetch(path, request);
   if (res.status === 401) askForKey();
   if (!res.ok) {
-    let detail = `Server error (${res.status})`;
+    let detail = res.status === 504 ? GATEWAY_MESSAGE : `Server error (${res.status})`;
     try { detail = (await res.json()).detail || detail; } catch (_) { /* empty or not JSON */ }
     throw new Error(typeof detail === "string" ? detail : "Invalid request");
   }
@@ -256,7 +281,8 @@ $("#ask-form").addEventListener("submit", async (e) => {
 // The server refused the request (4xx): show its reason, do not retry.
 class RefusedError extends Error {}
 
-const STALL_MS = 45000;        // the server sends a heartbeat every 10 s: 45 s of silence = stuck
+const FIRST_BYTE_MS = 15000;   // the server says ": connected" within a second or two
+const STALL_MS = 45000;        // then a heartbeat every 10 s: 45 s of silence = stuck
 const ASK_TIMEOUT_MS = 180000; // plan B waits at most 3 minutes
 
 async function withTimeout(ms, run) {
@@ -274,6 +300,7 @@ function friendlyError(err) {
 // Read the reason of a failed response, even when its body is empty or not JSON
 // (a proxy or tunnel can answer with an empty 502).
 async function reasonOf(res) {
+  if (res.status === 504) return GATEWAY_MESSAGE;
   const text = await res.text().catch(() => "");
   try { return JSON.parse(text).detail || `Server error (${res.status})`; }
   catch (_) { return `Server error (${res.status})` + (text ? `: ${text.slice(0, 120)}` : ""); }
@@ -283,7 +310,7 @@ async function reasonOf(res) {
 // Lines starting with ":" are heartbeats: they carry no event, they only prove the line is alive.
 async function streamAsk(question, onEvent) {
   const ctrl = new AbortController();
-  let stall = setTimeout(() => ctrl.abort(), STALL_MS);
+  let stall = setTimeout(() => ctrl.abort(), FIRST_BYTE_MS);
   const alive = () => { clearTimeout(stall); stall = setTimeout(() => ctrl.abort(), STALL_MS); };
   try {
     const res = await fetch("/api/ask/stream", {
@@ -458,8 +485,9 @@ const RUN_TYPES = { agent_question: "Question", brief: "Weekly brief", tag: "Tag
 const STATUS = { ok: ["✓", "OK"], partial: ["!", "Partial"], error: ["✕", "Error"], interrupted: ["⏸", "Interrupted"] };
 
 async function loadCosts() {
+  if (!$("#kpis").children.length) $("#kpis").innerHTML = '<p class="hint">Loading…</p>';
   try {
-    const { runs, totals } = await api("/api/runs?limit=25");
+    const { runs, totals, budget } = await api("/api/runs?limit=25");
     const spend = totals.reduce((s, t) => s + (t.cost_usd || 0), 0);
     const count = totals.reduce((s, t) => s + t.runs, 0);
     const notOk = totals.reduce((s, t) => s + t.not_ok, 0);
@@ -467,7 +495,10 @@ async function loadCosts() {
     const b = totals.find((t) => t.run_type === "brief");
     const kpi = (label, value, sub) =>
       `<div class="card kpi"><div class="label">${label}</div><div class="value">${value}</div><div class="sub">${sub}</div></div>`;
+    const cap = budget.limit_usd;
     $("#kpis").innerHTML =
+      kpi("Today", fmtUSD(budget.spent_today_usd), cap == null ? "daily cap not valid, check .env"
+        : `of a ${fmtUSD(cap)} daily cap${budget.spent_today_usd >= cap ? " · reached" : ""}`) +
       kpi("Total spend", fmtUSD(spend), `${fmtInt(count)} runs recorded`) +
       kpi("Per question", q ? fmtUSD(q.cost_usd / q.runs) : "–", q ? `average of ${q.runs} questions` : "no questions yet") +
       kpi("Per brief", b ? fmtUSD(b.cost_usd / b.runs) : "–", b ? `average of ${b.runs} briefs` : "no briefs yet") +

@@ -57,10 +57,14 @@ def describe_call(call: dict) -> tuple[str, str]:
 def iter_agent(graph, model: str, question: str) -> Iterator[dict]:
     """Yield events while the agent works; the last event is {"type": "done", "result": AgentResult}.
 
-    Event types: tool_call {label, text}, tool_result {preview, lines}, answer {text},
-    stopped {reason}, done {result}.
+    Event types: start {result}, tool_call {label, text}, tool_result {preview, lines},
+    answer {text}, stopped {reason}, done {result}.
+
+    "start" hands over the same AgentResult that "done" returns, filled in as the agent works:
+    if the question is cut short, the caller can still record what it cost.
     """
     result = AgentResult(question=question)
+    yield {"type": "start", "result": result}
     try:
         # stream_mode="updates" yields what each node added, as soon as it finishes.
         for update in graph.stream(
@@ -70,25 +74,25 @@ def iter_agent(graph, model: str, question: str) -> Iterator[dict]:
         ):
             for output in update.values():
                 for message in output["messages"]:
-                    yield from _events_for(result, message)
+                    yield from _events_for(result, message, model)
     except GraphRecursionError:
         result.stopped_at_limit = True
         yield {"type": "stopped",
                "reason": f"The agent hit the step limit ({RECURSION_LIMIT}) without answering."}
 
-    result.cost_usd = estimate_cost_usd(
-        model, result.prompt_tokens, result.cached_tokens, result.completion_tokens
-    )
     yield {"type": "done", "result": result}
 
 
-def _events_for(result: AgentResult, message) -> Iterator[dict]:
+def _events_for(result: AgentResult, message, model: str) -> Iterator[dict]:
     if isinstance(message, AIMessage):
         prompt, cached, completion = usage_of(message)
         result.llm_calls += 1
         result.prompt_tokens += prompt
         result.cached_tokens += cached
         result.completion_tokens += completion
+        result.cost_usd = estimate_cost_usd(
+            model, result.prompt_tokens, result.cached_tokens, result.completion_tokens
+        )
         for call in message.tool_calls:
             label, text = describe_call(call)
             result.queries.append(f"[{label}] {text}")

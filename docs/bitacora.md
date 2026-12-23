@@ -1635,3 +1635,52 @@ La usuaria etiquetó a ciegas las 20 noticias del holdout. Al revisar los desacu
 **Errores que le quedan a v3:** Klarna (empresa de pagos, no firma un producto de moda) y Pottery Barn Kids / Pottery Barn Teen (debería juntarlas en Pottery Barn). No se cambia la regla por dos casos sueltos.
 
 **Copia de seguridad:** la hoja original está en `evals/labels/to_label_holdout_original.csv`, solo en local. Los resultados con las dos versiones de la hoja están en `evals/results/`.
+
+### Paso 3: tope de gasto diario y límite de preguntas
+
+**Qué hace:** antes de llamar al LLM se suma el coste de hoy en `ops.runs`. Si llega a `DAILY_BUDGET_USD` (en `.env`; 0,50 $ por defecto), no se llama. Vale igual para la web, la terminal, el refresco programado y la evaluación del agente, porque todos comparten esa tabla.
+
+| Dónde | Qué pasa al llegar al tope |
+| --- | --- |
+| "Ask" y el botón del boletín | Error 429 con el motivo. La página lo enseña y no reintenta |
+| Etiquetado | Se comprueba **antes de cada noticia**. Lo ya etiquetado se guarda y el resto queda para la siguiente ejecución (estado `partial`) |
+| Boletín del refresco | No se escribe; se reintenta en la siguiente ejecución |
+| Evaluación del agente | Se comprueba antes de cada pregunta |
+
+**Tres agujeros que había que cerrar para que el tope fuera de verdad:**
+
+1. **Modelo sin precio conocido:** su coste se apuntaba como 0, así que el tope nunca habría saltado al cambiar de modelo. Ahora se rechaza la llamada y se dice qué falta.
+2. **Pregunta interrumpida o fallida:** se apuntaba con coste 0. Ahora el agente entrega su resultado desde el principio (evento `start`) y lo va rellenando, así que se registra lo gastado hasta el corte. Además, si se cierra la pestaña, el agente para en el siguiente paso en vez de terminar para nadie.
+3. **Valor mal escrito en `.env`:** da error, no gasto ilimitado. Se acepta la coma decimal ("0,50").
+
+**Límite de preguntas:** 10 por minuto **entre todos**, no por visitante. Detrás de un túnel, la IP del visitante es una cabecera que cualquiera puede escribir, y lo que se protege, el saldo, también es de todos.
+
+**Cambiar de modelo o de tope:**
+
+1. `LLM_MODEL_TAGGING` o `LLM_MODEL_BRIEF` en `.env`.
+2. Si el modelo no está en `PRICES_USD_PER_M` (`tagging/llm.py`), añadir su precio.
+3. `DAILY_BUDGET_USD` en `.env`, si hace falta más.
+4. Reiniciar la app. El refresco programado lo lee solo en cada ejecución.
+
+**Límites conocidos:**
+
+- El tope se puede pasar un poco: lo que ya ha empezado se termina, y dos preguntas a la vez pueden pasar juntas la comprobación.
+- Si se cierra la pestaña, la llamada al modelo que esté en curso en ese momento no se registra. Tampoco lo gastado por una pregunta de terminal que falle a medias.
+- El coste es una estimación con los precios de hora punta. El límite definitivo es el saldo de la cuenta del proveedor.
+
+**Tests:** 19 nuevos (130 en total). **Comprobado** con el agente real: con el tope a 0,50 $ responde; con el tope a 0,10 $ y 0,11 $ ya gastados, devuelve 429 sin llamar al modelo.
+
+**Al probarlo: la pestaña "Costs" salía en blanco.** El servidor estaba bien y un navegador limpio la pintaba entera, también al pedir los costes por la misma conexión que una pregunta. La página solo puede quedarse en blanco si la respuesta no llega nunca. Lo más probable es el túnel de VS Code, que estaba activo, pero no está confirmado.
+
+- **El fallo nuestro:** las lecturas no tenían tiempo máximo ni mensaje de carga, así que una petición colgada dejaba la pestaña vacía sin explicación.
+- **Arreglo** (`fetchRead` en `app.js`, para todas las lecturas): "Loading…" en Costs, corte a los 10 s y un reintento. Al cortar se descarta la conexión atascada, y el reintento sale por otra. Si falla, se explica.
+- **Solo se reintentan las lecturas (GET).** Repetir un POST podría pagar dos veces la misma pregunta.
+- **Comprobado** con un servidor de prueba que deja peticiones sin contestar: si se cuelga una, se recupera sola; si se cuelgan las dos, sale el mensaje.
+
+**Las preguntas se colgaban por el túnel (504).** El log del servidor lo aclaró: por el túnel llegaban todas las lecturas (GET) y **ninguna pregunta (POST)**.
+
+- **Hipótesis:** Uvicorn cierra sin avisar las conexiones con 5 s de inactividad. Si el túnel reutiliza una ya cerrada, puede repetir un GET, pero no un POST, porque podría ejecutarse dos veces. Explicaría que la primera pregunta funcionara y la segunda, tras un rato leyendo, no.
+- **Reproducido en local:** un cliente que reutiliza la conexión a los 6 s pierde el POST (`ConnectionAbortedError`).
+- **Arreglo:** el servidor envía `Connection: close` en todas las respuestas, así que cada petición abre una conexión nueva. El coste es abrir una conexión por petición, asumible en una app de uso personal.
+- **En la página:** si en 15 s no llega el primer byte, se pasa al plan B (antes, 45 s). Un 504 se explica con palabras y propone abrir `http://127.0.0.1:8000`.
+- **Confirmado por la usuaria a través del túnel** (23 dic): dos preguntas seguidas, con una pausa entre ellas, responden bien.

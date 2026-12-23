@@ -1549,3 +1549,89 @@ Es el mismo principio de los gráficos honestos: un color inventado es un dato f
 | **Boletines guardados** | Se cambió solo su primera línea (el título) |
 
 **Tests:** 1 nuevo (109 en total): el nombre de `/api/health` y el título de la API salen de la constante. El test del boletín también usa la constante, en vez del nombre escrito a mano.
+
+## Hito 8 (Fase C): esquema v3 de marcas
+
+### Paso 1: la regla nueva, el reetiquetado y la primera medida
+
+**Los fallos de v2** en la evaluación (30 noticias): 6 falsos positivos y 2 falsos negativos en marcas.
+
+- **Fondos e inversores:** Sycamore Partners, 2PointZero, Upbound Group.
+- **Instituciones:** The Hip Hop Museum. En la portada, además, la Fédération de la Haute Couture.
+- **Personas:** Jasper Morrison, diseñador industrial.
+- **Submarcas en vez de la marca madre:** adidas Originals.
+
+**Decisiones de la usuaria:**
+
+- **Grupos sí** (Kering, LVMH, Tendam).
+- **No:** fondos, inversores, instituciones, eventos y personas sin marca de moda propia.
+- **Colaboraciones:** una empresa que no es de moda cuenta si firma un producto de moda.
+- **Submarcas → marca madre** (adidas Originals → adidas), salvo las que se venden como marca propia (Jordan, Converse).
+
+**Qué se cambió:**
+
+| Cambio | Dónde | Por qué |
+| --- | --- | --- |
+| Descripción del campo `brands` con las reglas y ejemplos; `SCHEMA_VERSION = 3` | `tagging/schema.py` | La descripción es la instrucción que lee el modelo |
+| **Test** de que la versión de Python y la de dbt coinciden | `tests/test_schema.py` | Estaban en dos sitios sin que nada avisara de un desajuste: si se desincronizan, la app enseña etiquetas viejas o ninguna. El test falló en cuanto se subió Python a v3 y dbt seguía en v2, que es justo lo que debe hacer |
+| **Tabla de archivo** `tagging.article_tags_archive`: antes de etiquetar con una versión nueva, se copian allí las filas de versiones anteriores, una sola vez | `tagging/tag_articles.py` | La tabla guarda una fila por noticia, así que reetiquetar **sobrescribía** v2 y no se podía comparar. Sirve para cualquier cambio de esquema futuro |
+| **Conjunto de validación (holdout)**: 20 noticias nuevas, sin ninguna de las 30 anteriores | `evals/tagging_sample.py --set holdout` | Ver abajo |
+| La evaluación admite `--set` y `--schema-version` (lee las etiquetas actuales y las archivadas) | `evals/tagging_eval.py` | Para comparar v2 con v3 sobre las mismas noticias sin tocar la app |
+| Reglas nuevas en la guía de etiquetado | `evals/labelling_guide.md` | La persona que etiqueta y el modelo tienen que seguir la misma definición |
+
+**Orden para que la app no se quedara sin datos:**
+
+1. Generar la hoja del holdout **antes** de reetiquetar, para que nadie viera lo que dice v3.
+2. Medir v2.
+3. Reetiquetar: mientras tanto, dbt seguía en v2.
+4. Activar v3 en dbt y reconstruir.
+
+La app no tuvo ningún hueco: lee los marts, que son tablas y solo cambian al ejecutar `dbt build`. Se reetiquetaron 503 noticias en 9 minutos, por **0,096 $**, sin fallos (un reintento por un JSON mal formado).
+
+**Resultados sobre las 30 noticias de siempre:**
+
+| | v2 | v3 |
+| --- | --- | --- |
+| Marcas: precisión | 86 % (6 falsos positivos) | **100 %** (0) |
+| Marcas: cobertura (*recall*) | 95 % | 95 % |
+| `news_type` | 22/22 | 20/22 |
+| `is_fashion` | 30/30 | 30/30 |
+
+En todo el almacén, v3 tiene 761 menciones de marcas (v2: 938) y 513 marcas distintas (v2: 675). Han desaparecido todas las dudosas de v2: 1686 Partners, Mithaq Capital, RBC Capital Markets, Sycamore Partners, la Fédération, Kunstmuseum Den Haag, The Hip Hop Museum y adidas Originals.
+
+**Cómo leerlo, con honestidad:**
+
+- **La precisión del 100 % es optimista:** las reglas se escribieron mirando los errores de estas mismas 30 noticias. Por eso existe el holdout: 20 noticias que la usuaria etiqueta a ciegas. Esa será la cifra que vale.
+- **`news_type` empeora en 2 noticias sin que se tocara su regla.** Es la **variabilidad del modelo**: al volver a preguntar, los casos ambiguos pueden cambiar. Uno de ellos es el de los precios en Polonia, que ya marcaste como dudoso. Con 22 noticias, 2 cambios están dentro del intervalo de confianza (72-98 %). **Lección:** una sola ejecución tiene ruido; para afirmar una mejora pequeña habría que repetir varias veces o usar más noticias.
+- **Siguen faltando 2 marcas:**
+  - *U.S. Ski & Snowboard*: el colaborador que no es de moda, al que la regla nueva sí incluye; el modelo no aplicó la excepción;
+  - *Giuseppe Buccinnà*: un diseñador con marca propia.
+
+### Paso 2: la medida honesta, sobre 20 noticias nuevas
+
+La usuaria etiquetó a ciegas las 20 noticias del holdout. Al revisar los desacuerdos aparecieron fallos en los dos lados, igual que con la primera hoja, y se corrigieron 9 celdas de la hoja con su aprobación:
+
+- dos despistes al copiar ("How" y "Brand", la primera palabra del título, en vez de las marcas);
+- marcas nombradas en el texto que faltaban (Ugg, Prada, Monique Lhuillier, Christina Stambolian, Valentino, Fevvers);
+- dos nombres escritos de otra forma (Air Jordan → Jordan, MoMA → MoMA Design Store);
+- dos `news_type`: la subasta del vestido de Diana es `sale`, y la estrategia de los minoristas para el Ramadán es `business`.
+
+| Holdout, 20 noticias | v2 | v3 |
+| --- | --- | --- |
+| Marcas: precisión, hoja original | 42 % (19 falsos positivos) | 48 % (15) |
+| Marcas: precisión, hoja corregida | 79 % (7) | **90 %** (3) |
+| Marcas: cobertura, hoja corregida | 96 % | 96 % |
+| `news_type`, hoja corregida | 17/19 | 18/19 |
+| `is_fashion` | 20/20 | 20/20 |
+
+**Lo que se puede afirmar:** v3 quita cuatro falsos positivos (Moncler Grenoble, PETA, Sqim y Sotheby's) sin perder ninguna marca. La mejora sale con la hoja original y con la corregida.
+
+**Lo que no se puede afirmar:**
+
+- **Que la precisión sea exactamente el 90 %.** Son 26 aciertos de 29 marcas. El intervalo del 95 % va aproximadamente del 74 al 96 %, y el de v2 del 62 al 89 %: se solapan.
+- **Que la hoja corregida sea del todo imparcial.** Las correcciones se hicieron después de ver las respuestas del modelo y mirando solo los desacuerdos, así que favorecen al modelo. Lo que se les escapa a los dos a la vez no sale. Hay un ejemplo: la noticia de los premios PETA nombra a Frasers, y no está ni en la hoja ni en las etiquetas de v3. La cobertura real será algo menor que el 96 %.
+- **Que este conjunto sirva para la próxima versión.** Ya se han visto sus errores: para medir una v4 harán falta noticias nuevas.
+
+**Errores que le quedan a v3:** Klarna (empresa de pagos, no firma un producto de moda) y Pottery Barn Kids / Pottery Barn Teen (debería juntarlas en Pottery Barn). No se cambia la regla por dos casos sueltos.
+
+**Copia de seguridad:** la hoja original está en `evals/labels/to_label_holdout_original.csv`, solo en local. Los resultados con las dos versiones de la hoja están en `evals/results/`.

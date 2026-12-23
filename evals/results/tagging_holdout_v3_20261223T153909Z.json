@@ -1,0 +1,191 @@
+{
+  "articles": 20,
+  "missing_in_model": [],
+  "is_fashion": {
+    "n": 20,
+    "correct": 20,
+    "accuracy": 1.0,
+    "ci95": [
+      0.839,
+      1.0
+    ],
+    "baseline": {
+      "always": true,
+      "accuracy": 0.95
+    },
+    "errors": {}
+  },
+  "news_type": {
+    "n": 19,
+    "correct": 16,
+    "accuracy": 0.8421052631578947,
+    "ci95": [
+      0.624,
+      0.945
+    ],
+    "baseline": {
+      "always": "other",
+      "accuracy": 0.3684210526315789
+    },
+    "confusion": {
+      "business": {
+        "business": 5
+      },
+      "collaboration": {
+        "collaboration": 1
+      },
+      "launch": {
+        "launch": 5
+      },
+      "other": {
+        "other": 4,
+        "collaboration": 1,
+        "sale": 1,
+        "business": 1
+      },
+      "sale": {
+        "sale": 1
+      }
+    }
+  },
+  "brands": {
+    "articles": 19,
+    "true_pos": 14,
+    "false_pos": 15,
+    "false_neg": 5,
+    "precision": 0.4827586206896552,
+    "recall": 0.7368421052631579,
+    "f1": 0.5833333333333334
+  },
+  "disagreements": [
+    {
+      "article_id": "ac5e26f8b452da08",
+      "title": "From Ugg Blankets to Prada Gift Sets, 13 Last-Minute Gifts Under $50 From Macy’s",
+      "notes": "",
+      "brands": {
+        "missed": [],
+        "extra": [
+          "Prada",
+          "Ugg"
+        ]
+      }
+    },
+    {
+      "article_id": "0425633133328c5b",
+      "title": "This Inaugural Jordan Pays Homage to Six Rings",
+      "notes": "",
+      "brands": {
+        "missed": [
+          "Air Jordan"
+        ],
+        "extra": [
+          "Jordan"
+        ]
+      }
+    },
+    {
+      "article_id": "b06bd250dece6559",
+      "title": "SUBU and MoMA Turn Three Modern Art Icons Into Winter Slippers",
+      "notes": "",
+      "brands": {
+        "missed": [
+          "MoMA"
+        ],
+        "extra": [
+          "MoMA Design Store"
+        ]
+      }
+    },
+    {
+      "article_id": "22786f23beeeb6fa",
+      "title": "Stella McCartney, Bottega Veneta and Vivienne Westwood named as winners of PETA Fashion Awards",
+      "notes": "Fashion awards",
+      "brands": {
+        "missed": [],
+        "extra": [
+          "Fevvers"
+        ]
+      }
+    },
+    {
+      "article_id": "15d3331a1607b689",
+      "title": "As Monique Lhuillier Fetes 30 Years in Fashion, Her Home Aesthetic Is Evolving",
+      "notes": "",
+      "news_type": {
+        "gold": "other",
+        "model": "collaboration"
+      },
+      "brands": {
+        "missed": [
+          "Pottery Barn"
+        ],
+        "extra": [
+          "Monique Lhuillier",
+          "Pottery Barn Kids",
+          "Pottery Barn Teen"
+        ]
+      }
+    },
+    {
+      "article_id": "b02de2b3356eea36",
+      "title": "Video: Princess Diana's iconic revenge dress returns to auction at Sotheby's",
+      "notes": "",
+      "news_type": {
+        "gold": "other",
+        "model": "sale"
+      },
+      "brands": {
+        "missed": [],
+        "extra": [
+          "Christina Stambolian",
+          "Valentino"
+        ]
+      }
+    },
+    {
+      "article_id": "5be87ff0b0a521a0",
+      "title": "Klarna partners with BestSecret to offer flexible payments across 16 European markets",
+      "notes": "",
+      "brands": {
+        "missed": [],
+        "extra": [
+          "Klarna"
+        ]
+      }
+    },
+    {
+      "article_id": "9615d6aa42fbab5f",
+      "title": "How fashion retailers can prepare for Ramadan and Eid al-Fitr",
+      "notes": "",
+      "news_type": {
+        "gold": "other",
+        "model": "business"
+      },
+      "brands": {
+        "missed": [
+          "How"
+        ],
+        "extra": [
+          "Dior",
+          "Dolce & Gabbana",
+          "Loro Piana"
+        ]
+      }
+    },
+    {
+      "article_id": "17d441abf5ae4218",
+      "title": "Brand Radar: Miista – the UK-Spanish brand opening its fifth store in Los Angeles",
+      "notes": "store opening",
+      "brands": {
+        "missed": [
+          "Brand"
+        ],
+        "extra": [
+          "Miista"
+        ]
+      }
+    }
+  ],
+  "set": "holdout",
+  "schema_version": 3
+}

@@ -1,0 +1,103 @@
+{
+  "articles": 30,
+  "missing_in_model": [],
+  "is_fashion": {
+    "n": 30,
+    "correct": 30,
+    "accuracy": 1.0,
+    "ci95": [
+      0.886,
+      1.0
+    ],
+    "baseline": {
+      "always": true,
+      "accuracy": 0.7333333333333333
+    },
+    "errors": {}
+  },
+  "news_type": {
+    "n": 22,
+    "correct": 20,
+    "accuracy": 0.9090909090909091,
+    "ci95": [
+      0.722,
+      0.975
+    ],
+    "baseline": {
+      "always": "business",
+      "accuracy": 0.36363636363636365
+    },
+    "confusion": {
+      "business": {
+        "business": 7,
+        "other": 1
+      },
+      "collaboration": {
+        "collaboration": 5
+      },
+      "launch": {
+        "launch": 4,
+        "business": 1
+      },
+      "other": {
+        "other": 3
+      },
+      "runway": {
+        "runway": 1
+      }
+    }
+  },
+  "brands": {
+    "articles": 22,
+    "true_pos": 38,
+    "false_pos": 0,
+    "false_neg": 2,
+    "precision": 1.0,
+    "recall": 0.95,
+    "f1": 0.9743589743589743
+  },
+  "disagreements": [
+    {
+      "article_id": "34dc3235bfc1ef0e",
+      "title": "J.Crew and U.S. Ski & Snowboard debut second collaborative collection",
+      "notes": "",
+      "brands": {
+        "missed": [
+          "USSkiandSnowboard"
+        ],
+        "extra": []
+      }
+    },
+    {
+      "article_id": "6129a4ab96479c7b",
+      "title": "Fashion pulse: Poland - October 2026",
+      "notes": "it says Clothing and footwear prices in Poland fell. I don't know if it is actually about fashion.",
+      "news_type": {
+        "gold": "business",
+        "model": "other"
+      }
+    },
+    {
+      "article_id": "1236635ff2e26ceb",
+      "title": "Ian Velardi brings back Velardi with a New York pop-up",
+      "notes": "",
+      "news_type": {
+        "gold": "launch",
+        "model": "business"
+      }
+    },
+    {
+      "article_id": "409df99ee309c016",
+      "title": "Italy and Spain strengthen fashion ties with runway event in Madrid",
+      "notes": "",
+      "brands": {
+        "missed": [
+          "Giuseppe Buccinnà"
+        ],
+        "extra": []
+      }
+    }
+  ],
+  "set": "main",
+  "schema_version": 3
+}

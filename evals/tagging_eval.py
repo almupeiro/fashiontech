@@ -1,6 +1,8 @@
-"""Compare the model's tags with hand labels (the gold standard) on the 30-article sample.
+"""Compare the model's tags with hand labels (the gold standard).
 
-Usage:  python -m evals.tagging_eval
+Usage:  python -m evals.tagging_eval                          # main set, the tags the app uses
+        python -m evals.tagging_eval --set holdout            # the 20-article holdout set
+        python -m evals.tagging_eval --schema-version 2       # tags of an older schema version
 
 1. Reads the hand-labelled sheet (evals/labels/to_label.csv, local only) and saves just the
    labels to evals/tagging_gold.csv, which goes to the repo. Without the sheet, it reads that file.
@@ -14,6 +16,7 @@ Usage:  python -m evals.tagging_eval
    score of a "majority class" baseline that always answers the most common label.
 4. Lists every disagreement, to be reviewed by hand: some will be model errors, some label errors.
 """
+import argparse
 import csv
 import json
 import math
@@ -27,11 +30,10 @@ from pathlib import Path
 import duckdb
 
 from agent.warehouse import db_path_from_env
+from evals.tagging_sample import SETS
 from tagging.schema import NewsType
 
 EVALS_DIR = Path(__file__).parent
-SHEET = EVALS_DIR / "labels" / "to_label.csv"
-GOLD = EVALS_DIR / "tagging_gold.csv"
 RESULTS_DIR = EVALS_DIR / "results"
 GOLD_COLUMNS = ["article_id", "source", "title", "is_fashion", "news_type", "brands", "notes"]
 NEWS_TYPES = set(NewsType.__args__)
@@ -184,12 +186,27 @@ def evaluate(labels: list[dict], model: dict[str, dict]) -> dict:
 # --- Model tags and report ---------------------------------------------------------
 
 
-def load_model_tags(db_path: str, ids: list[str]) -> dict[str, dict]:
-    with duckdb.connect(db_path, read_only=True) as con:
-        rows = con.execute("""
+def load_model_tags(db_path: str, ids: list[str], schema_version: int | None = None) -> dict[str, dict]:
+    """The tags the app uses (marts), or those of one schema version, current or archived."""
+    if schema_version is None:
+        sql, params = """
             select article_id, is_fashion, news_type, brands
             from marts.fct_articles where article_id in (select unnest(?))
-        """, [ids]).fetchall()
+        """, [ids]
+    with duckdb.connect(db_path, read_only=True) as con:
+        if schema_version is not None:
+            cols = "article_id, is_fashion, news_type, brands, schema_version"
+            tables = ["tagging.article_tags"]
+            # The archive appears the first time a new schema version re-tags something.
+            if con.execute("select count(*) from duckdb_tables() where schema_name = 'tagging' "
+                           "and table_name = 'article_tags_archive'").fetchone()[0]:
+                tables.append("tagging.article_tags_archive")
+            union = " union all ".join(f"select {cols} from {t}" for t in tables)
+            sql, params = f"""
+                select article_id, is_fashion, news_type, brands from ({union})
+                where schema_version = ? and article_id in (select unnest(?))
+            """, [schema_version, ids]
+        rows = con.execute(sql, params).fetchall()
     return {a: {"is_fashion": f, "news_type": t, "brands": list(b or [])} for a, f, t, b in rows}
 
 
@@ -221,19 +238,28 @@ def print_report(r: dict) -> None:
 
 
 def main() -> None:
-    if SHEET.exists():
-        labels = [parse_label(row) for row in read_csv(SHEET)]
+    parser = argparse.ArgumentParser(description="Compare the model's tags with hand labels.")
+    parser.add_argument("--set", choices=SETS, default="main", help="evaluation set (default main)")
+    parser.add_argument("--schema-version", type=int, default=None,
+                        help="tags of this schema version (default: the ones the app uses)")
+    args = parser.parse_args()
+    sheet, gold = SETS[args.set]["sheet"], SETS[args.set]["gold"]
+    if sheet.exists():
+        labels = [parse_label(row) for row in read_csv(sheet)]
         problems = check_labels(labels)
         if problems:
             sys.exit("Fix these in the sheet first:\n  " + "\n  ".join(problems))
-        write_gold(labels, GOLD)
-        print(f"Saved {len(labels)} labels to {GOLD}")
+        write_gold(labels, gold)
+        print(f"Saved {len(labels)} labels to {gold}")
     else:
-        labels = [parse_label(row) for row in read_csv(GOLD)]
-    result = evaluate(labels, load_model_tags(db_path_from_env(), [g["article_id"] for g in labels]))
+        labels = [parse_label(row) for row in read_csv(gold)]
+    ids = [g["article_id"] for g in labels]
+    result = evaluate(labels, load_model_tags(db_path_from_env(), ids, args.schema_version))
+    result["set"], result["schema_version"] = args.set, args.schema_version or "app"
+    print(f"Set: {args.set} | tags: " + (f"schema v{args.schema_version}" if args.schema_version else "the app's (marts)"))
     print_report(result)
     RESULTS_DIR.mkdir(exist_ok=True)
-    out = RESULTS_DIR / f"tagging_{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}.json"
+    out = RESULTS_DIR / f"tagging_{args.set}_v{args.schema_version or 'app'}_{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}.json"
     out.write_text(json.dumps(result, indent=2, ensure_ascii=False, default=str), encoding="utf-8")
     print(f"\nSaved {out}")
 

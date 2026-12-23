@@ -1,0 +1,91 @@
+{
+  "articles": 20,
+  "missing_in_model": [],
+  "is_fashion": {
+    "n": 20,
+    "correct": 20,
+    "accuracy": 1.0,
+    "ci95": [
+      0.839,
+      1.0
+    ],
+    "baseline": {
+      "always": true,
+      "accuracy": 0.95
+    },
+    "errors": {}
+  },
+  "news_type": {
+    "n": 19,
+    "correct": 18,
+    "accuracy": 0.9473684210526315,
+    "ci95": [
+      0.754,
+      0.991
+    ],
+    "baseline": {
+      "always": "business",
+      "accuracy": 0.3157894736842105
+    },
+    "confusion": {
+      "business": {
+        "business": 6
+      },
+      "collaboration": {
+        "collaboration": 1
+      },
+      "launch": {
+        "launch": 5
+      },
+      "other": {
+        "other": 4,
+        "collaboration": 1
+      },
+      "sale": {
+        "sale": 2
+      }
+    }
+  },
+  "brands": {
+    "articles": 19,
+    "true_pos": 26,
+    "false_pos": 3,
+    "false_neg": 1,
+    "precision": 0.896551724137931,
+    "recall": 0.9629629629629629,
+    "f1": 0.9285714285714286
+  },
+  "disagreements": [
+    {
+      "article_id": "15d3331a1607b689",
+      "title": "As Monique Lhuillier Fetes 30 Years in Fashion, Her Home Aesthetic Is Evolving",
+      "notes": "",
+      "news_type": {
+        "gold": "other",
+        "model": "collaboration"
+      },
+      "brands": {
+        "missed": [
+          "Pottery Barn"
+        ],
+        "extra": [
+          "Pottery Barn Kids",
+          "Pottery Barn Teen"
+        ]
+      }
+    },
+    {
+      "article_id": "5be87ff0b0a521a0",
+      "title": "Klarna partners with BestSecret to offer flexible payments across 16 European markets",
+      "notes": "",
+      "brands": {
+        "missed": [],
+        "extra": [
+          "Klarna"
+        ]
+      }
+    }
+  ],
+  "set": "holdout",
+  "schema_version": 3
+}

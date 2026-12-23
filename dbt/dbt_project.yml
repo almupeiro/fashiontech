@@ -11,7 +11,7 @@ clean-targets: ["target", "dbt_packages"]
 
 vars:
   # Must match SCHEMA_VERSION in tagging/schema.py
-  tag_schema_version: 2
+  tag_schema_version: 3
 
 models:
   fashion_brief:

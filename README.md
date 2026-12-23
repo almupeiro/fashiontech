@@ -65,13 +65,13 @@ Each stage only reads what the previous one wrote, so if a later stage fails the
 
 | What | Result |
 | --- | --- |
-| Data | 231 articles from 4 feeds, 188 about fashion (weeks of 30 Nov and 7 Dec 2026) |
-| Tagging quality, 30 articles labelled blind by hand | `is_fashion` 30/30 (95% CI 89–100%). `news_type` 19/22 first pass, 22/22 after reviewing disagreements (majority baseline 27–36%). Brands precision 73% → 86%, recall 91% → 95% |
+| Data | 520 articles from 4 feeds, 436 about fashion (30 Nov to 23 Dec 2026) |
+| Tagging quality, 20 holdout articles labelled blind by hand | `is_fashion` 20/20. `news_type` 18/19 (majority baseline 32%). Brands precision 90% (26 of 29, 95% CI about 74–96%), recall 96%. The previous schema version scored 79% precision on the same articles |
 | Agent | 4/4 questions with answers computed by SQL at run time (two are traps); search eval 5/5 |
 | Cost | Tagging about $0.19 per 1,000 articles. Agent question $0.001–$0.004. Weekly brief about $0.02 |
-| Tests | 91 pytest tests (no LLM calls) plus dbt data tests, including a reconciliation between marts |
+| Tests | 111 pytest tests (no LLM calls) plus dbt data tests, including a reconciliation between marts |
 
-The weak spot found by the evaluation is brand precision: the model sometimes tags funds, investors, institutions or people as brands. The fix is a sharper field description in the schema (version 3), then re-running the same evaluation. Details in `evals/` and in the log.
+The first evaluation, on 30 other articles, showed that the model tagged funds, institutions and people as brands. Schema version 3 sharpened that definition. Because its rules came from those errors, it was measured on 20 new articles instead. The scores above are after reviewing disagreements and fixing 9 label cells, which favours the model: with the labels untouched, precision was 42% before and 48% after. Small samples, so read them as a direction rather than an exact figure. Details in `evals/` and in the log.
 
 ## Design decisions
 
@@ -106,7 +106,7 @@ Other commands:
 ```powershell
 python -m agent.ask "Which brands had the most collaborations this week?"
 python -m evals.agent_questions        # agent evaluation
-python -m evals.tagging_eval           # tagging evaluation against evals/tagging_gold.csv
+python -m evals.tagging_eval --set holdout   # tagging evaluation against hand labels
 python -m ops.runs                     # recent runs, tokens and cost
 python -m pytest -q
 ```
@@ -119,7 +119,6 @@ The API listens on 127.0.0.1 only. Setting `APP_API_KEY` in `.env` makes the end
 - Two weeks of data: week-over-week trends come with 3–4 full weeks.
 - The same story covered by several outlets counts once per article. Exact duplicates are handled (the ID is a hash of the normalised link and loads are merges), but cross-outlet duplicates are not: an auction covered by three outlets counted three times in the brand ranking. Next step: cluster articles into stories (embedding similarity within a week, optionally confirmed by the LLM), count stories instead of articles, and evaluate the clustering on hand-labelled pairs.
 - DuckDB allows one writer, so the API serialises connections with a lock. A shared deployment would use Postgres or a cloud warehouse, a scheduler (cron, Airflow, Dagster) for the batch pipeline, and proper authentication.
-- Schema version 3: tighter `brands` definition (groups yes; funds, investors, institutions and people no).
 
 ## Data and images
 

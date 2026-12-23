@@ -1,0 +1,130 @@
+{
+  "articles": 20,
+  "missing_in_model": [],
+  "is_fashion": {
+    "n": 20,
+    "correct": 20,
+    "accuracy": 1.0,
+    "ci95": [
+      0.839,
+      1.0
+    ],
+    "baseline": {
+      "always": true,
+      "accuracy": 0.95
+    },
+    "errors": {}
+  },
+  "news_type": {
+    "n": 19,
+    "correct": 17,
+    "accuracy": 0.8947368421052632,
+    "ci95": [
+      0.686,
+      0.971
+    ],
+    "baseline": {
+      "always": "business",
+      "accuracy": 0.3157894736842105
+    },
+    "confusion": {
+      "business": {
+        "business": 5,
+        "collaboration": 1
+      },
+      "collaboration": {
+        "collaboration": 1
+      },
+      "launch": {
+        "launch": 5
+      },
+      "other": {
+        "other": 4,
+        "collaboration": 1
+      },
+      "sale": {
+        "sale": 2
+      }
+    }
+  },
+  "brands": {
+    "articles": 19,
+    "true_pos": 26,
+    "false_pos": 7,
+    "false_neg": 1,
+    "precision": 0.7878787878787878,
+    "recall": 0.9629629629629629,
+    "f1": 0.8666666666666665
+  },
+  "disagreements": [
+    {
+      "article_id": "0d7773410f6f73da",
+      "title": "Moncler expands high-altitude luxury footprint with new Grenoble flagship in France",
+      "notes": "store opening",
+      "brands": {
+        "missed": [],
+        "extra": [
+          "Moncler Grenoble"
+        ]
+      }
+    },
+    {
+      "article_id": "22786f23beeeb6fa",
+      "title": "Stella McCartney, Bottega Veneta and Vivienne Westwood named as winners of PETA Fashion Awards",
+      "notes": "Fashion awards",
+      "brands": {
+        "missed": [],
+        "extra": [
+          "PETA",
+          "Sqim"
+        ]
+      }
+    },
+    {
+      "article_id": "15d3331a1607b689",
+      "title": "As Monique Lhuillier Fetes 30 Years in Fashion, Her Home Aesthetic Is Evolving",
+      "notes": "",
+      "news_type": {
+        "gold": "other",
+        "model": "collaboration"
+      },
+      "brands": {
+        "missed": [
+          "Pottery Barn"
+        ],
+        "extra": [
+          "Pottery Barn Kids",
+          "Pottery Barn Teen"
+        ]
+      }
+    },
+    {
+      "article_id": "b02de2b3356eea36",
+      "title": "Video: Princess Diana's iconic revenge dress returns to auction at Sotheby's",
+      "notes": "",
+      "brands": {
+        "missed": [],
+        "extra": [
+          "Sotheby's"
+        ]
+      }
+    },
+    {
+      "article_id": "5be87ff0b0a521a0",
+      "title": "Klarna partners with BestSecret to offer flexible payments across 16 European markets",
+      "notes": "",
+      "news_type": {
+        "gold": "business",
+        "model": "collaboration"
+      },
+      "brands": {
+        "missed": [],
+        "extra": [
+          "Klarna"
+        ]
+      }
+    }
+  ],
+  "set": "holdout",
+  "schema_version": 2
+}

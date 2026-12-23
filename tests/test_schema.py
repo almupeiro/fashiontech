@@ -78,3 +78,15 @@ def test_blank_region_becomes_none(blank):
 def test_extra_keys_are_ignored():
     tags = ArticleTags.model_validate({**VALID, "confidence": 0.9})
     assert not hasattr(tags, "confidence")
+
+
+def test_dbt_reads_the_same_schema_version_as_the_tagger():
+    """The version lives in Python and in dbt_project.yml. If they drift apart, dbt silently
+    shows the old tags (or none), so a mismatch must fail here instead."""
+    import re
+    from pathlib import Path
+
+    from tagging.schema import SCHEMA_VERSION
+    project = (Path(__file__).parent.parent / "dbt" / "dbt_project.yml").read_text(encoding="utf-8")
+    [dbt_version] = re.findall(r"^\s*tag_schema_version:\s*(\d+)", project, flags=re.M)
+    assert int(dbt_version) == SCHEMA_VERSION

@@ -33,6 +33,8 @@ Casos especiales:
 | `business` | Resultados, financiación, compras de empresas, aperturas de tiendas, directivos, estrategia |
 | `other` | Cualquier otra cosa |
 
+**La alfombra roja no es `runway`.** `runway` son solo desfiles y semanas de la moda. Lo que llevan los famosos en una gala o los repasos históricos son `other`, salvo que la noticia trate de una pieza nueva presentada allí (`launch`).
+
 Si dudas entre dos, elige la que describe **lo principal** de la noticia y apunta la duda en `notes`.
 
 ## `brands`: marcas separadas por comas
@@ -41,6 +43,9 @@ Si dudas entre dos, elige la que describe **lo principal** de la noticia y apunt
 - **Los grupos también cuentan:** grupos de lujo (LVMH, Kering, Richemont, Tapestry) y grupos de distribución o de licencias (Frasers Group, Authentic Brands Group, Inditex). Si se nombran el grupo y su marca (Kering y Gucci), pon los dos.
 - **No incluyas** el medio que publica la noticia (FashionUnited, Hypebeast, WWD, Highsnobiety).
 - **No incluyas personas**, aunque sean diseñadoras, salvo que su nombre sea también el de la marca (`Rick Owens`, por ejemplo).
+- **No incluyas** fondos, inversores ni empresas que no sean de moda (Sycamore Partners, un banco), ni instituciones, federaciones, asociaciones, museos, ferias o eventos (Fédération de la Haute Couture, Pitti Uomo).
+- **Excepción, colaboraciones:** una empresa que no es de moda sí cuenta si firma un producto de moda con una marca (FAO Schwarz en la cápsula de Moncler).
+- **Submarcas y líneas:** pon la marca madre (`adidas Originals` → `adidas`, `Nike SB` → `Nike`). Las que se venden como marca propia se quedan tal cual (`Jordan`, `Converse`).
 - Usa la forma habitual del nombre. Las mayúsculas no importan para la comparación.
 - Si no se nombra ninguna marca, deja la celda vacía.
 

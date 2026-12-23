@@ -8,7 +8,9 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 # Bump this when the schema or the prompt changes: rows tagged with an older version get re-tagged.
 # v1: first schema. v2: added is_fashion, auctions count as sale.
-SCHEMA_VERSION = 2
+# v3: stricter brands (groups yes; investors, institutions, people no; product lines -> parent).
+# dbt reads the same number from dbt/dbt_project.yml (tag_schema_version); a test checks they match.
+SCHEMA_VERSION = 3
 
 QUOTES = "'\"‘’“”"  # the model sometimes wraps names in quotes: 'Girls Don't Cry'
 
@@ -22,8 +24,17 @@ class ArticleTags(BaseModel):
     brands: list[str] = Field(
         default_factory=list,
         description=(
-            "Fashion brands, labels, designers' houses or retailers explicitly named in the "
-            "article. Do not include the publication itself. Keep the brand's usual spelling."
+            "Brands explicitly named in the article. Include: fashion brands and labels, "
+            "designers' houses, retailers (department stores, e-commerce), and fashion groups "
+            "that own brands (e.g. Kering, LVMH, Tendam). A designer counts only when their name "
+            "is also their label (e.g. Rick Owens). A non-fashion company counts only when it "
+            "co-signs a fashion product in a collaboration (e.g. FAO Schwarz in a Moncler "
+            "capsule). Exclude: investors, private-equity firms and funds; non-fashion "
+            "companies otherwise; institutions, federations, associations, museums, trade "
+            "fairs and events; people (celebrities, executives, collaborators without their "
+            "own fashion label); the publication itself. Name a product line by its parent "
+            "brand (adidas Originals -> adidas, Nike SB -> Nike), but keep brands sold as "
+            "brands of their own (Jordan, Converse). Keep the brand's usual spelling."
         ),
     )
     news_type: NewsType = Field(

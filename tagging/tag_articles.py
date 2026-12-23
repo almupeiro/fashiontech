@@ -119,6 +119,10 @@ create table if not exists tagging.article_tags (
 -- Tables created before v2 lack these columns: add them without losing rows.
 alter table tagging.article_tags add column if not exists is_fashion boolean;
 alter table tagging.article_tags add column if not exists schema_version integer;
+-- Tags from older schema versions, kept when an article is re-tagged with a new one, so the
+-- versions can be compared (python -m evals.tagging_eval --schema-version 2).
+create table if not exists tagging.article_tags_archive as
+    select * from tagging.article_tags limit 0;
 create table if not exists tagging.tag_failures (
     article_id varchar, model varchar, attempts integer, error varchar, raw_response varchar,
     prompt_tokens integer, cached_tokens integer, completion_tokens integer, cost_usd double,
@@ -136,6 +140,19 @@ where not exists (
 )
 order by a.published_at desc
 limit ?
+"""
+
+
+# The table keeps one row per article, so re-tagging would overwrite the old version.
+# Copy every older-version row to the archive first (once: re-running copies nothing new).
+ARCHIVE_OLD_VERSIONS = """
+insert into tagging.article_tags_archive by name
+select * from tagging.article_tags t
+where t.schema_version < ?
+  and not exists (
+    select 1 from tagging.article_tags_archive x
+    where x.article_id = t.article_id and x.schema_version = t.schema_version
+  )
 """
 
 
@@ -195,6 +212,10 @@ def main():
         if articles:
             print("\n=== USER (first article) ===\n" + user_message(articles[0]))
         return
+
+    archived = con.execute(ARCHIVE_OLD_VERSIONS, [SCHEMA_VERSION]).fetchone()[0]
+    if archived:
+        log.info("Archived %d rows tagged with an older schema version", archived)
 
     client = make_client(config)
     totals = {"ok": 0, "failed": 0, "prompt_tokens": 0, "cached_tokens": 0, "completion_tokens": 0, "cost": 0.0}

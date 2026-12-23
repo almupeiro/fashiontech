@@ -1,6 +1,6 @@
-# Fashion Brief
+# The AItelier
 
-An AI pipeline that reads fashion news every week, tags each article with an LLM, models the data with dbt, and lets an agent answer questions and write a weekly brief. A FastAPI service exposes it all, and a small web page is one client of that API.
+*Fashion news, read by AI.* An AI pipeline that reads fashion news every week, tags each article with an LLM, models the data with dbt, and lets an agent answer questions and write a weekly brief. A FastAPI service exposes it all, and a small web page is one client of that API.
 
 Everything runs locally: a DuckDB file, a Python process and an OpenAI-compatible LLM API (DeepSeek).
 

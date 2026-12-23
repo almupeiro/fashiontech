@@ -1520,3 +1520,32 @@ Es el mismo principio de los gráficos honestos: un color inventado es un dato f
 - **Heartbeat (latido):** un mensaje vacío periódico que solo demuestra que la conexión sigue viva.
 - **Degradación elegante (*graceful degradation*):** si la versión buena (en directo) falla, se ofrece una más simple (de una pieza) en vez de un error.
 - **4xx frente a 5xx:** 4xx es "tu petición está mal", y repetirla no sirve; 5xx o un corte es "algo falló por el camino", y repetirla puede funcionar.
+
+### Nueva identidad: The AItelier, rosa rojizo y gráficas en pestañas
+
+**Por qué:** existe una cuenta de Instagram y Substack, *The Data Fashion Brief*, de otra analista de datos. Tiene un nombre casi igual y una estética muy parecida (tipografía serif y rosa). Fue casualidad, pero había que cambiar de identidad para que no pareciera una copia.
+
+**Cómo se eligió el nombre:**
+
+- Se buscó cada candidato en la web antes de proponerlo, para no repetir el problema. Se descartaron los ya ocupados (*Haute Data*, *Sample Size*, *The Couture Code*…) y los que se parecían a marcas conocidas (*Couture Circuit*, por CuteCircuit).
+- Criterios de la usuaria:
+  - aire de periódico o newsletter ("The…"), porque acabará siendo una;
+  - que grite moda **y** IA;
+  - con personalidad, sin limitarse al forecasting, que el mercado ya cubre.
+- **The AItelier:** el *atelier* del diseñador con "AI" dentro de la palabra, y se pronuncia igual. Es un nombre provisional ("por ahora").
+- **Riesgo conocido:** existen estudios y apps llamados "Atelier AI". No se llaman igual, pero el terreno está concurrido. Hay que comprobar en Instagram que el usuario esté libre antes de abrir cuenta.
+
+**Qué cambió:**
+
+| Cambio | Detalle |
+| --- | --- |
+| **El nombre, en un solo sitio** | `ops/brand.py` (`APP_NAME` y `APP_NAME_ACCENT`). La API lo da en `/api/health` y la página lo pinta: título, logo y pie. También lo usan el título de la API y el de cada boletín. Para el próximo cambio de nombre se tocan esas dos líneas, el README y la tarea programada |
+| **El logo** | "The *AI*telier": la parte resaltada (`APP_NAME_ACCENT`) va en cursiva y en el color de acento, para que se vea el juego de palabras |
+| **Color de acento** | Del rosa frambuesa `#b8396f` a un rosa rojizo, `#c8324a`. Contraste de 4,6:1 sobre el papel, suficiente para enlaces (el mínimo es 4,5). Se probaron también fucsia (5,1) y salmón (3,1, demasiado claro para texto) |
+| **Fuente** | Se probó Bodoni Moda, pero se mantuvo **Fraunces** |
+| **Gráficas** | Las cuatro gráficas de barras (marcas, materiales, prendas y tipo de noticia), antes apiladas, son ahora una sección, "02 · What got covered", con pestañas. Se dibujan todas al cargar, así que cambiar es instantáneo, y la pestaña elegida se mantiene al cambiar de semana. Siguen el patrón accesible de pestañas: `role="tab"`, `aria-selected` y flechas del teclado. Usan la clase `subtab` para no mezclarse con las pestañas principales |
+| **Lema** | "Fashion news, read by AI", igual que en el README |
+| **Tarea programada** | Renombrada a "The AItelier refresh", con la misma configuración. La vieja se borró |
+| **Boletines guardados** | Se cambió solo su primera línea (el título) |
+
+**Tests:** 1 nuevo (109 en total): el nombre de `/api/health` y el título de la API salen de la constante. El test del boletín también usa la constante, en vez del nombre escrito a mano.

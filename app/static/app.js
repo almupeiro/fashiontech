@@ -1,4 +1,4 @@
-// Fashion Brief web page: a small client of the API in app/api.py. No framework.
+// The web page: a small client of the API in app/api.py. No framework.
 "use strict";
 
 const $ = (sel) => document.querySelector(sel);
@@ -121,10 +121,44 @@ function showTab(name) {
 }
 document.querySelectorAll(".tab").forEach((t) => t.addEventListener("click", () => showTab(t.dataset.tab)));
 
+// Chart tabs on "This week": one chart at a time instead of four stacked. All four are drawn
+// on every load, so switching is instant and keeps working when the week changes.
+const subtabs = [...document.querySelectorAll(".subtab")];
+function showChart(tab, focus = false) {
+  subtabs.forEach((t) => {
+    const on = t === tab;
+    t.classList.toggle("active", on);
+    t.setAttribute("aria-selected", on);
+    t.tabIndex = on ? 0 : -1;                   // arrow keys move between tabs, Tab leaves the group
+    $(`#${t.getAttribute("aria-controls")}`).hidden = !on;
+  });
+  if (focus) tab.focus();
+}
+subtabs.forEach((t, i) => {
+  t.addEventListener("click", () => showChart(t));
+  t.addEventListener("keydown", (e) => {
+    const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+    if (step) { e.preventDefault(); showChart(subtabs[(i + step + subtabs.length) % subtabs.length], true); }
+  });
+});
+
 // --- Health ----------------------------------------------------------------------------
+// The product name comes from the API (ops/brand.py), so it is written in one place only.
+// The logo sets one part in italic accent: the accent if the name contains it ("The <em>AI</em>telier"),
+// otherwise the last word ("Fashion <em>Brief</em>").
+function showName(name, accent) {
+  document.title = name;
+  $("#footer-name").textContent = name;
+  let at = accent ? name.indexOf(accent) : -1;
+  if (at < 0) { at = name.lastIndexOf(" ") + 1; accent = name.slice(at); }
+  $("#logo").innerHTML = escapeHtml(name.slice(0, at)) + `<em>${escapeHtml(accent)}</em>` +
+    escapeHtml(name.slice(at + accent.length));
+}
+
 async function loadHealth() {
   try {
     const h = await (await fetch("/api/health")).json();
+    if (h.app_name) showName(h.app_name, h.app_name_accent);
     // Fresh data is the whole point: say how old it is, and warn when the refresh has stopped.
     const age = h.hours_since_ingest;
     const ago = age == null ? "never" : age < 1 ? "less than an hour ago"

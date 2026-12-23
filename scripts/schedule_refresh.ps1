@@ -11,7 +11,7 @@
 # (laptop off or asleep) starts as soon as possible afterwards. Output: logs\refresh.log
 param([switch]$Remove)
 
-$TaskName = "Fashion Brief refresh"
+$TaskName = "The AItelier refresh"
 $Root = Split-Path -Parent $PSScriptRoot
 
 if ($Remove) {
@@ -35,7 +35,7 @@ $Settings = New-ScheduledTaskSettingsSet `
 $Principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive -RunLevel Limited
 
 Register-ScheduledTask -TaskName $TaskName -Action $Action -Trigger $Triggers -Settings $Settings `
-    -Principal $Principal -Description "Fashion Brief: ingest, tag, dbt build, weekly brief when due." -Force | Out-Null
+    -Principal $Principal -Description "The AItelier: ingest, tag, dbt build, weekly brief when due." -Force | Out-Null
 
 $Info = Get-ScheduledTaskInfo -TaskName $TaskName
 Write-Output "Task '$TaskName' registered. Next run: $($Info.NextRunTime)"

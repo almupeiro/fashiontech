@@ -1,6 +1,8 @@
 """Tests for brief/compose.py: validation and rendering, without calling the LLM."""
 from datetime import date
 
+from ops.brand import APP_NAME
+
 from brief.compose import (REQUIRED_SECTIONS, Article, WeekData, cited_refs, link_refs,
                            render_brief, validate_draft)
 
@@ -56,7 +58,7 @@ def test_link_refs_turns_references_into_links():
 
 def test_rendered_brief_has_header_table_footer_and_no_raw_refs():
     out = render_brief(valid_draft(), DATA, "model-x", 0.0123, date(2026, 12, 13))
-    assert out.startswith("# Fashion Brief: week of 2026-12-07")
+    assert out.startswith(f"# {APP_NAME}: week of 2026-12-07")
     assert "2 fashion articles from 2 sources" in out
     assert "| Nike | 1 |" in out
     assert "Draft: review before sending" in out and "$0.0123" in out

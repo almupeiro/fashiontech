@@ -138,6 +138,12 @@ def test_brief_defaults_to_last_complete_week_and_refuses_one_in_progress(client
     assert asked == [dt.date(2026, 12, 7)]                                # refused before the LLM
 
 
+def test_health_gives_the_product_name_from_one_place(client):
+    from ops.brand import APP_NAME
+    assert client.get("/api/health").json()["app_name"] == APP_NAME
+    assert api.app.title == f"{APP_NAME} API"
+
+
 def test_ask_stream_sends_heartbeats_while_the_agent_is_slow(client, monkeypatch):
     import time
     def slow_iter(graph, model, question):

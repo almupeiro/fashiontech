@@ -1,4 +1,4 @@
-"""HTTP API for Fashion Brief. The web page in app/static is just one client of it.
+"""HTTP API of the app. The web page in app/static is just one client of it.
 
     python -m app            # http://127.0.0.1:8000  (page)  and  /docs  (interactive API docs)
 
@@ -37,6 +37,7 @@ from agent.runner import iter_agent
 from agent.search import MAX_QUERY_CHARS, SearchRejected, search_rows
 from agent.warehouse import connect_read_only, db_path_from_env
 from brief.weekly import BRIEFS_DIR, BriefError, generate_brief
+from ops.brand import APP_NAME, APP_NAME_ACCENT
 from ops.db import DB_LOCK
 from ops.refresh import last_complete_week
 from ops.runs import track_run
@@ -58,7 +59,7 @@ class Settings:
 settings = Settings()
 
 app = FastAPI(
-    title="Fashion Brief API",
+    title=f"{APP_NAME} API",
     description="Ask questions about fashion news, search articles, read and write the weekly "
                 "brief, and see the cost of every LLM run.",
     version="0.1.0",
@@ -237,7 +238,7 @@ def health() -> dict:
         """)
     except duckdb.Error as e:
         raise HTTPException(503, f"Database not ready: {e}")
-    return {"status": "ok", **row}
+    return {"status": "ok", "app_name": APP_NAME, "app_name_accent": APP_NAME_ACCENT, **row}
 
 
 @app.get("/api/trends", tags=["trends"], dependencies=protected)

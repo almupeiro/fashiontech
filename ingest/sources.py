@@ -1,4 +1,4 @@
-"""RSS sources for the Fashion Brief. Single place to add, remove or disable a feed."""
+"""RSS sources of the app. Single place to add, remove or disable a feed."""
 
 USER_AGENT = "fashion-brief/0.1 (personal project; RSS reader)"
 REQUEST_TIMEOUT_S = 15

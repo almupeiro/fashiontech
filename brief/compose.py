@@ -12,6 +12,8 @@ import re
 from dataclasses import dataclass, field
 from datetime import date
 
+from ops.brand import APP_NAME
+
 REQUIRED_SECTIONS = ["## Top stories", "## Collaborations and launches", "## Business and retail",
                      "## What to watch"]
 MAX_WORDS = 600
@@ -207,7 +209,7 @@ def render_brief(draft: str, data: WeekData, model: str, cost_usd: float | None,
     brand_rows = "\n".join(f"| {b} | {n} |" for b, n in data.top_brands)
     cost = f"${cost_usd:.4f}" if cost_usd is not None else "unknown cost"
     return "\n".join([
-        f"# Fashion Brief: week of {data.week}",
+        f"# {APP_NAME}: week of {data.week}",
         "",
         f"{len(data.articles)} fashion articles from {len(data.sources)} sources: {sources}.",
         "",

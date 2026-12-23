@@ -1,4 +1,4 @@
-/* Fashion Brief: an editorial, printed-magazine look.
+/* The AItelier: an editorial, printed-magazine look.
    Paper, ink and thin rules; pink and orchid only as accents. No gradients, no floating cards. */
 :root {
   --paper: #f5efe4;        /* page: warm uncoated paper */
@@ -6,8 +6,8 @@
   --ink: #241820;          /* near-black, warm */
   --muted: #76666f;
   --rule: #d9cdbf;         /* thin printed rules */
-  --rose: #b8396f;         /* accent: raspberry ink */
-  --rose-soft: #f1dbe1;
+  --rose: #c8324a;         /* accent: red-pink ink (4.6:1 on paper, fine for links) */
+  --rose-soft: #f5dcdc;
   --orchid: #6b3d86;       /* accent: orchid ink, the chart colour */
   --orchid-soft: #e7dcec;
   --ok: #2f6b4b;  --warn: #8a5a06;  --bad: #a3263b;
@@ -53,6 +53,16 @@ main { max-width: 1040px; margin: 0 auto; padding: 28px 24px 48px; }
 .card { border-top: 1px solid var(--ink); padding: 18px 0 26px; margin: 0 0 10px; }
 .card h2 { margin: 0 0 4px; font-size: 28px; display: flex; align-items: baseline; gap: 14px; }
 .num { font-family: var(--sans); font-weight: 600; color: var(--rose); }
+
+/* Chart tabs: like the section index of a magazine, a thin rule with the active entry underlined. */
+.subtabs { display: flex; gap: 22px; border-bottom: 1px solid var(--rule); margin: 12px 0 14px;
+           overflow-x: auto; scrollbar-width: none; }
+.subtab { background: none; border: 0; border-bottom: 2px solid transparent; margin-bottom: -1px;
+          padding: 8px 0; color: var(--muted); cursor: pointer; white-space: nowrap;
+          font: 600 11.5px var(--sans); text-transform: uppercase; letter-spacing: .12em; }
+.subtab:hover { color: var(--ink); }
+.subtab.active { color: var(--ink); border-bottom-color: var(--rose); }
+.subtab:focus-visible { outline: 1px solid var(--ink); outline-offset: 2px; }
 .hint, .meta { color: var(--muted); font-size: 14px; margin: 0 0 16px; }
 .meta { margin-top: -6px; }
 

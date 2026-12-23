@@ -152,6 +152,7 @@ Quality check: 30 articles are labelled by hand in `evals/`, and the model's tag
     - [x] Windows Task Scheduler every 6 hours (`scripts/schedule_refresh.ps1`; temporary, a small server later). Frequency does not change cost: each article is tagged once
     - [x] Page: opens on the newest week that is complete or already has 50+ fashion articles; current week marked "in progress"; "updated N h ago", red after 24 h; colour names the model invents fall back to the basic colour they contain
   - [x] B. Robust Ask, also through a tunnel (VS Code port forwarding): SQL time limit (20 s), heartbeat every 10 s, no-transform headers, stall detection in the page, plan B without streaming, readable errors, max_tokens on agent replies
+  - [x] Identity: renamed to The AItelier (name in ops/brand.py), red-pink accent #c8324a, chart tabs on This week
   - [x] A+. Refresh without network: the task runs only with a network, the refresh waits up to 3 min for DNS, and ingest fails when every feed fails
   - [ ] C. Schema v3 for brands and re-run the eval; daily budget cap and rate limit; story clustering; one place for the schema version
 

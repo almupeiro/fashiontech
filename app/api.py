@@ -200,12 +200,14 @@ TAG_COUNTS_SQL = f"""
 
 BRAND_COUNTS_SQL = f"""
     with counts as (
-        select brand_key as key, any_value(brand) as label, sum(article_count)::int as articles
+        select brand_key as key, any_value(brand) as label, sum(article_count)::int as articles,
+               -- An outlet appears once per news type: flatten the lists before counting.
+               len(list_distinct(flatten(list(sources))))::int as outlets
         from marts.weekly_brand_summary
         where published_week = ?
         group by brand_key
     )
-    select key, label, articles, count(*) over () as distinct_total from counts
+    select key, label, articles, outlets, count(*) over () as distinct_total from counts
     qualify rank() over (order by articles desc) <= {TREND_TOP}
     order by articles desc, key
     limit {TREND_MAX}

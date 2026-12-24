@@ -1,0 +1,16 @@
+version: 2
+
+seeds:
+  - name: brand_aliases
+    description: >
+      Other names of the same brand (old names, short names, product lines, misspellings) and the
+      name we count them under. Kept by hand: similar names are not always the same brand
+      (Converse and Oniverse), so nothing is merged automatically. To add one, write the alias
+      in lowercase and run dbt build; articles do not need re-tagging.
+    config:
+      column_types: {alias_key: varchar, brand: varchar}
+    columns:
+      - name: alias_key
+        data_tests: [unique, not_null]
+      - name: brand
+        data_tests: [not_null]

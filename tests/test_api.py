@@ -213,12 +213,12 @@ def trends_client(tmp_path, monkeypatch):
             ('a1', date '2026-12-07', true,  'material', 'leather', 'leather')
         ) t(article_id, published_week, is_fashion, tag_type, tag_key, tag_value)""")
         # 12 brands with one article each, plus nike with two: the tie at the cut-off.
-        rows = ", ".join(f"('2026-12-07', 'b{i:02d}', 'Brand {i:02d}', 'launch', 1)" for i in range(12))
+        rows = ", ".join(f"('2026-12-07', 'b{i:02d}', 'Brand {i:02d}', 'launch', 1, ['WWD'])" for i in range(12))
         con.execute(f"""create table marts.weekly_brand_summary as select
-            published_week::date as published_week, brand_key, brand, news_type, article_count
-            from (values ('2026-12-07', 'nike', 'Nike', 'launch', 1),
-                         ('2026-12-07', 'nike', 'Nike', 'business', 1), {rows})
-            t(published_week, brand_key, brand, news_type, article_count)""")
+            published_week::date as published_week, brand_key, brand, news_type, article_count, sources
+            from (values ('2026-12-07', 'nike', 'Nike', 'launch', 1, ['WWD']),
+                         ('2026-12-07', 'nike', 'Nike', 'business', 1, ['Hypebeast', 'WWD']), {rows})
+            t(published_week, brand_key, brand, news_type, article_count, sources)""")
     monkeypatch.setattr(api.settings, "db_path", db_path)
     monkeypatch.setattr(api.settings, "api_key", None)
     monkeypatch.setenv("DAILY_BUDGET_USD", "0.50")
@@ -239,7 +239,8 @@ def test_trends_defaults_to_latest_week_and_counts_articles_not_mentions(trends_
 
 def test_trends_brands_sum_news_types_and_keep_ties_up_to_the_cap(trends_client):
     brands = trends_client.get("/api/trends").json()["brands"]
-    assert brands["items"][0] == {"key": "nike", "label": "Nike", "articles": 2}
+    # WWD appears under two news types but is one outlet.
+    assert brands["items"][0] == {"key": "nike", "label": "Nike", "articles": 2, "outlets": 2}
     # 12 brands tie in second place: all are in the top 10 by rank, capped at TREND_MAX rows.
     assert len(brands["items"]) == min(13, api.TREND_MAX)
     assert brands["distinct"] == 13

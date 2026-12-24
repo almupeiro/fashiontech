@@ -602,14 +602,16 @@ function renderBars(box, items, { label = (x) => x.label, clickable = true, tota
   const max = Math.max(...items.map((x) => x.articles));
   for (const item of items) {
     const row = document.createElement(clickable ? "button" : "div");
-    row.className = "bar-row";
+    row.className = item.outlets ? "bar-row with-outlets" : "bar-row";
     if (clickable) row.type = "button";
     const name = label(item);
     row.innerHTML = `<span class="bar-label"></span>
       <span class="bar-track"><span class="bar" style="width:${(100 * item.articles / max).toFixed(1)}%"></span></span>
-      <span class="bar-value">${item.articles}</span>`;
+      <span class="bar-value">${item.articles}</span>` +
+      (item.outlets ? `<span class="bar-outlets">${plural(item.outlets, "source")}</span>` : "");
     row.querySelector(".bar-label").textContent = name;
-    const share = total ? ` (${Math.round(100 * item.articles / total)}% of the week)` : "";
+    const share = (item.outlets ? ` in ${plural(item.outlets, "source")}` : "") +
+      (total ? ` (${Math.round(100 * item.articles / total)}% of the week)` : "");
     row.setAttribute("aria-label", `${name}: ${plural(item.articles, "article")}${share}`);
     tip(row, `${name}: ${plural(item.articles, "article")}${share}${clickable ? " · click to see them" : ""}`);
     if (clickable) row.addEventListener("click", () => searchFor(name));
@@ -698,7 +700,8 @@ async function loadTrends(week) {
     renderHero(d);
     renderColours(d.colours, d.fashion_articles);
     renderBars($("#brand-bars"), d.brands.items, { total: d.fashion_articles });
-    $("#brand-caption").textContent = caption(d.brands, "brand", d.fashion_articles);
+    $("#brand-caption").textContent = caption(d.brands, "brand", d.fashion_articles) +
+    " Sources: how many of the news sites we read mention it. Many articles in few sources is a niche topic; many sources, a shared one.";
     renderBars($("#material-bars"), d.materials.items, { total: d.fashion_articles });
     $("#material-caption").textContent = caption(d.materials, "material", d.fashion_articles);
     renderBars($("#garment-bars"), d.garments.items, { total: d.fashion_articles });

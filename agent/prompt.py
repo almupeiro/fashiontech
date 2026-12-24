@@ -12,6 +12,9 @@ marts.fct_articles: one row per tagged article. Use it to list, count or cite ar
 marts.fct_article_tags: one row per article and tag. Best for counting brands, garments, colours, materials.
   - tag_type is one of: brand, garment, colour, material.
   - tag_key is the lowercased value: filter with tag_key = 'nike', never with tag_value.
+  - Brands with several names are unified here: Christian Dior is 'dior', Louboutin is
+    'christian louboutin', Tiffany is 'tiffany & co.'. The brands list in fct_articles keeps the
+    original spellings, so count brands here. If a brand is not found, try tag_key LIKE '%name%'.
   - Includes non-fashion articles: filter is_fashion unless the user asks otherwise.
 marts.weekly_brand_summary: one row per week, brand and news_type, fashion articles only.
   - brand_key is lowercased; brand is the display name.

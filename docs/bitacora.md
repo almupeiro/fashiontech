@@ -1684,3 +1684,47 @@ La usuaria etiquetó a ciegas las 20 noticias del holdout. Al revisar los desacu
 - **Arreglo:** el servidor envía `Connection: close` en todas las respuestas, así que cada petición abre una conexión nueva. El coste es abrir una conexión por petición, asumible en una app de uso personal.
 - **En la página:** si en 15 s no llega el primer byte, se pasa al plan B (antes, 45 s). Un 504 se explica con palabras y propone abrir `http://127.0.0.1:8000`.
 - **Confirmado por la usuaria a través del túnel** (23 dic): dos preguntas seguidas, con una pausa entre ellas, responden bien.
+
+### Paso 4: ¿merece la pena agrupar la misma noticia? Medir antes de construir
+
+**El problema supuesto:** si varios artículos cuentan el mismo hecho, sus marcas suman varias veces en el ranking.
+
+**Cómo se midió (gratis, sin LLM):** se compararon los 453 artículos de moda con los publicados hasta 3-4 días antes o después, por las palabras de título y resumen (TF-IDF). Después se leyeron las parejas candidatas: las más parecidas y, por debajo, las que compartían marca o venían de medios distintos.
+
+| | Claros | Generoso (con los "antes y después" de un hecho) |
+| --- | --- | --- |
+| Historias repetidas | 8 | 11 |
+| Artículos sobrantes | 8 de 453 (1,8 %) | 12 (2,6 %) |
+
+**Efecto en el ranking:** el primero y el segundo no cambian ninguna semana. Más abajo sí se mueven puestos, porque la mayoría de las marcas tienen 2 o 3 artículos: Moncler, por ejemplo, pasa de 3 a 2 y sale del top 10.
+
+**Decisión: no construir el agrupador.** Mucho trabajo para un 2 %. Además, el parecido de texto falla justo donde más se repite: las parejas más parecidas eran casi todas de la serie "Fashion pulse: China / Italy / Japan…" de FashionUnited, que es la misma plantilla y no la misma noticia.
+
+**Cuándo volver a medir:** al añadir medios parecidos entre sí, o en las semanas de la moda (enero), cuando todos cubren los mismos desfiles.
+
+**Lo que deforma más el ranking:**
+
+1. **La mezcla de medios.** La semana del 21, Nike tiene 23 artículos y 18 vienen de Hypebeast y Highsnobiety, que publican una noticia por cada zapatilla. Sin ellos sigue primera, pero con 5.
+2. **La misma marca con dos nombres:** "Dior" y "Christian Dior" salen como dos marcas.
+
+**Límites de la medida:** las parejas las juzgó una sola lectura, sin segunda opinión, y puede haber alguna repetida con palabras muy distintas que no se viera. Faltan además datos de tres medios entre el 12 y el 19 de diciembre, así que esa semana puede tener más.
+
+### Paso 5: una marca, un nombre; y en cuántos medios sale
+
+**Decisión de la usuaria:** no se construye el agrupador de historias. En su lugar, dos mejoras pequeñas y sin coste.
+
+**1. Nombres unificados.** `dbt/seeds/brand_aliases.csv` es una lista de 24 equivalencias (Christian Dior → Dior, Louboutin → Christian Louboutin, Palace Skateboards → Palace…). Se aplica en `fct_article_tags`, así que la usan el ranking, el boletín y el agente.
+
+- **A mano y no automática:** los nombres parecidos no siempre son la misma marca ("Converse" y "Oniverse").
+- **En dbt y no en el etiquetado:** añadir una equivalencia no obliga a volver a etiquetar ni cuesta nada. Las etiquetas originales se conservan en `fct_articles.brands`, y la evaluación sigue midiendo al modelo, no a la lista.
+- **Submarcas:** la lista también corrige las que el modelo a veces no junta (Pottery Barn Kids → Pottery Barn).
+- **Test nuevo** (`assert_brand_aliases_resolve`): alias en minúsculas, ninguno que apunte a otro alias y ninguno contado por su cuenta.
+- **Matiz de Dior:** a veces "Christian Dior" es la sociedad de la familia Arnault y no la firma (los dos artículos de la semana del 21). Se unen igual, por el mismo criterio que Prada Group → Prada.
+
+**2. Número de medios por marca** en "This week": Nike, 23 artículos en 4 medios; adidas, 7 en 2. Distingue lo que comentan todos de lo que repite un medio de nicho. Jordan, con 4 artículos en 4 medios, está más extendida que adidas.
+
+**Concepto: seed de dbt.** Un CSV pequeño y versionado en git que dbt carga como tabla. Sirve para listas mantenidas a mano, no para datos.
+
+**Comprobado:** 131 tests, 42 de dbt en verde, y el agente encuentra "Christian Dior" con el nombre unificado (4, 2 y 4 artículos por semana).
+
+**Palabra corregida:** la página decía "outlets" y la usuaria no lo entendió. En moda, un outlet es una tienda de descuentos. Ahora dice "sources".

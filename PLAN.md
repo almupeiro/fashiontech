@@ -154,11 +154,12 @@ Quality check: 30 articles are labelled by hand in `evals/`, and the model's tag
   - [x] B. Robust Ask, also through a tunnel (VS Code port forwarding): SQL time limit (20 s), heartbeat every 10 s, no-transform headers, stall detection in the page, plan B without streaming, readable errors, max_tokens on agent replies
   - [x] Identity: renamed to The AItelier (name in ops/brand.py), red-pink accent #c8324a, chart tabs on This week
   - [x] A+. Refresh without network: the task runs only with a network, the refresh waits up to 3 min for DNS, and ingest fails when every feed fails
-  - [ ] C. Phase C
+  - [x] C. Phase C
     - [x] Schema v3 for brands (groups yes; investors, institutions, people no; product lines -> parent), re-tagged 503 articles ($0.096), archive of old versions, test that Python and dbt agree on the version
     - [x] Holdout eval, 20 new hand-labelled articles: brand precision 79% (v2) -> 90% (v3), recall 96%
     - [x] Daily spending cap (DAILY_BUDGET_USD in .env, $0.50) and 10 questions per minute
-    - [ ] Story clustering
+    - [x] Story clustering: measured first (about 2% of articles repeat a story), not built. Measure again during fashion weeks or when adding outlets
+    - [x] Brand aliases (dbt seed) and outlets per brand on This week
 
 ## Changes from the original plan
 

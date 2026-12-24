@@ -119,7 +119,7 @@ The API listens on 127.0.0.1 only. Setting `APP_API_KEY` in `.env` makes the end
 
 - Only the feeds' summaries are read, not full articles, so tags are as good as those summaries.
 - Two weeks of data: week-over-week trends come with 3–4 full weeks.
-- The same story covered by several outlets counts once per article. Exact duplicates are handled (the ID is a hash of the normalised link and loads are merges), but cross-outlet duplicates are not: an auction covered by three outlets counted three times in the brand ranking. Next step: cluster articles into stories (embedding similarity within a week, optionally confirmed by the LLM), count stories instead of articles, and evaluate the clustering on hand-labelled pairs.
+- The same story covered by several articles counts once per article. Exact duplicates are handled (the ID is a hash of the normalised link and loads are merges), but others are not. Measured on 453 fashion articles, they are about 2% (8 clear cases, 12 counting follow-ups), and the top two brands never change, so story clustering is not worth building yet. To be measured again when outlets that overlap more are added, or during fashion weeks.
 - DuckDB allows one writer, so the API serialises connections with a lock. A shared deployment would use Postgres or a cloud warehouse, a scheduler (cron, Airflow, Dagster) for the batch pipeline, and proper authentication.
 
 ## Data and images

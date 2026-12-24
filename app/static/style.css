@@ -193,6 +193,8 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .bar-row { display: grid; grid-template-columns: minmax(110px, 210px) 1fr 34px; align-items: center; gap: 12px;
            width: 100%; padding: 5px 0; border: 0; border-bottom: 1px dotted var(--rule); background: none;
            text-align: left; font: 15px var(--sans); color: var(--ink); }
+.bar-row.with-outlets { grid-template-columns: minmax(110px, 210px) 1fr 30px 68px; }
+.bar-outlets { color: var(--muted); font-size: 13.5px; white-space: nowrap; }
 .bars.compact .bar-row { grid-template-columns: minmax(80px, 120px) 1fr 28px; }
 button.bar-row { cursor: pointer; }
 button.bar-row:hover .bar-label, button.bar-row:focus-visible .bar-label { color: var(--rose); }

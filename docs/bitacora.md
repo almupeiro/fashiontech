@@ -1728,3 +1728,5 @@ La usuaria etiquetó a ciegas las 20 noticias del holdout. Al revisar los desacu
 **Comprobado:** 131 tests, 42 de dbt en verde, y el agente encuentra "Christian Dior" con el nombre unificado (4, 2 y 4 artículos por semana).
 
 **Palabra corregida:** la página decía "outlets" y la usuaria no lo entendió. En moda, un outlet es una tienda de descuentos. Ahora dice "sources".
+
+**Glosario:** `docs/glossary.md`, enlazado al principio del README. Explica sin tecnicismos cómo leer el ranking y la diferencia entre artículo, medio (*source*), historia y mención, con el término en español. Está en inglés, como el resto del repo público.

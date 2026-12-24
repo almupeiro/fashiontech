@@ -66,7 +66,7 @@ app = FastAPI(
     title=f"{APP_NAME} API",
     description="Ask questions about fashion news, search articles, read and write the weekly "
                 "brief, and see the cost of every LLM run.",
-    version="0.1.0",
+    version="1.0.0",
 )
 
 
